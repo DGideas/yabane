@@ -31,11 +31,12 @@ Yabane Extension 是独立 Rust crate，通过 Cargo feature 编译并静态链�
 
 `RequestContext` 提供 request ID、公开 model、精确 upstream model、Provider/Endpoint ID、调用方协议、上游协议和原始 streaming 意图。它不提供调用方或上游凭据。
 
-三个 `Protocol` variant 对应三个独立 wire protocol：
+四个 `Protocol` variant 对应四个独立 wire protocol：
 
 - `OpenAiChatCompletions`
 - `OpenAiResponses`
 - `AnthropicMessages`
+- `Gemini`（仅原生 generateContent/streamGenerateContent，不参与跨协议转换）
 
 Extension 必须按协议显式处理 payload。不要创建一个“通用消息对象”后让同一改写隐式作用于所有协议。
 
@@ -253,7 +254,7 @@ Header Hook 不能新增、修改或删除以下 Core-managed Header：
 
 - `Host`
 - `Authorization`
-- `x-api-key`
+- `x-api-key` / `x-goog-api-key`
 - `Cookie` / `Set-Cookie`
 - `Content-Length`
 - `Proxy-Authorization`、`Proxy-Authenticate`

@@ -238,6 +238,7 @@ fn refusals_are_not_converted_to_empty_successful_answers() {
                 convert_response(&serde_json::to_vec(&value).unwrap(), source, target).unwrap();
             let result: Value = serde_json::from_slice(&bytes).unwrap();
             let reason = match target {
+                Protocol::Gemini => unreachable!("Gemini has no conversion"),
                 Protocol::OpenAiChat => &result["choices"][0]["message"]["refusal"],
                 Protocol::OpenAiResponses => &result["output"][0]["content"][0]["refusal"],
                 Protocol::AnthropicMessages => &result["content"][0]["text"],

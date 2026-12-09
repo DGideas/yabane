@@ -160,16 +160,30 @@ pub async fn authorize(
         request.extensions_mut().insert(AuthorizedProviders(None));
         return next.run(request).await;
     }
-    let Some(secret) = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .filter(|value| !value.is_empty())
-    else {
+    // Google SDKs send their API key in this header. Other surfaces keep their
+    // Bearer-only contract, and an explicitly supplied Authorization never falls
+    // back to a second identity if it is invalid.
+    let native_gemini = request.uri().path().starts_with("/v1/models/");
+    let Some(secret) = if native_gemini && !request.headers().contains_key(header::AUTHORIZATION) {
+        request
+            .headers()
+            .get("x-goog-api-key")
+            .and_then(|value| value.to_str().ok())
+    } else {
+        request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+    }
+    .filter(|value| !value.is_empty()) else {
         return api_error(
             StatusCode::UNAUTHORIZED,
-            "Missing or invalid Authorization: Bearer header",
+            if native_gemini {
+                "Missing or invalid Gateway key: use x-goog-api-key or Authorization: Bearer"
+            } else {
+                "Missing or invalid Authorization: Bearer header"
+            },
         );
     };
     let secret_hash = hash_secret(secret);

@@ -65,6 +65,7 @@ pub enum ApiType {
     OpenaiChatCompletions,
     OpenaiResponses,
     Anthropic,
+    Gemini,
     /// An Endpoint type that an Extension owns. Core knows only the identifier
     /// the Extension declares; wire behavior, catalog, identity kinds, and
     /// sign-in flows all come from that declaration.
@@ -83,6 +84,7 @@ impl ApiType {
         Self::OpenaiChatCompletions,
         Self::OpenaiResponses,
         Self::Anthropic,
+        Self::Gemini,
     ];
 
     pub fn default_endpoint_id(self) -> &'static str {
@@ -91,6 +93,7 @@ impl ApiType {
             Self::OpenaiChatCompletions => "openai-chat",
             Self::OpenaiResponses => "openai-responses",
             Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
             Self::Extension(endpoint_type) => endpoint_type,
         }
     }
@@ -117,6 +120,7 @@ impl ApiType {
             Self::OpenaiChatCompletions => Some("openai_chat_completions"),
             Self::OpenaiResponses => Some("openai_responses"),
             Self::Anthropic => Some("anthropic"),
+            Self::Gemini => Some("gemini"),
             Self::Extension(_) => None,
         }
     }
@@ -170,6 +174,7 @@ impl<'de> Deserialize<'de> for ApiType {
             "openai_chat_completions" => Self::OpenaiChatCompletions,
             "openai_responses" => Self::OpenaiResponses,
             "anthropic" => Self::Anthropic,
+            "gemini" => Self::Gemini,
             endpoint_type => {
                 Self::Extension(Self::intern(endpoint_type).map_err(serde::de::Error::custom)?)
             }

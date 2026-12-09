@@ -153,6 +153,7 @@ impl StreamFailure {
             }
             // Anthropic's error types are protocol-specific, not arbitrary OpenAI classifications.
             Protocol::AnthropicMessages => error["type"] = json!("api_error"),
+            Protocol::Gemini => unreachable!("Gemini streams are native passthrough only"),
         }
         error
     }
@@ -244,6 +245,7 @@ impl StreamConverter {
             return Err(format!("Provider stream failed: {message}"));
         }
         let value = match self.target {
+            Protocol::Gemini => return Err("Gemini stream conversion is not supported".to_owned()),
             Protocol::OpenAiResponses => terminal_response(&self.state),
             Protocol::OpenAiChat => {
                 let tools: Vec<_> = sorted_tools(&self.state)
@@ -322,6 +324,7 @@ impl StreamConverter {
             "Provider SSE data must be valid JSON for protocol conversion".to_owned()
         })?;
         let events = match self.source {
+            Protocol::Gemini => return Err("Gemini stream conversion is not supported".to_owned()),
             Protocol::OpenAiChat => self.parse_chat(&value),
             Protocol::OpenAiResponses => self.parse_responses(&value)?,
             Protocol::AnthropicMessages => self.parse_anthropic(&value),
@@ -790,6 +793,9 @@ impl StreamConverter {
         if matches!(event, Event::Done) && !self.state.finished {
             let finish = Event::Finish(self.state.termination.clone());
             match self.target {
+                Protocol::Gemini => {
+                    return Err("Gemini stream conversion is not supported".to_owned());
+                }
                 Protocol::OpenAiChat => self.render_chat(finish, output)?,
                 Protocol::OpenAiResponses => self.render_responses(finish, output)?,
                 Protocol::AnthropicMessages => self.render_anthropic(finish, output)?,
@@ -801,6 +807,7 @@ impl StreamConverter {
             self.state.done = true;
             let error = failure.render(self.target);
             return match self.target {
+                Protocol::Gemini => Err("Gemini stream conversion is not supported".to_owned()),
                 Protocol::OpenAiChat => emit_data(output, &json!({"error": error})),
                 Protocol::AnthropicMessages => emit_event(
                     output,
@@ -815,6 +822,7 @@ impl StreamConverter {
             };
         }
         match self.target {
+            Protocol::Gemini => Err("Gemini stream conversion is not supported".to_owned()),
             Protocol::OpenAiChat => self.render_chat(event, output),
             Protocol::OpenAiResponses => self.render_responses(event, output),
             Protocol::AnthropicMessages => self.render_anthropic(event, output),
@@ -824,6 +832,7 @@ impl StreamConverter {
     fn render_truncation(&mut self, output: &mut Vec<u8>) -> Result<(), String> {
         let message = "Provider stream ended before a terminal event";
         match self.target {
+            Protocol::Gemini => Err("Gemini stream conversion is not supported".to_owned()),
             Protocol::OpenAiChat => emit_data(
                 output,
                 &json!({"error": {"message": message, "type": "upstream_stream_error"}}),

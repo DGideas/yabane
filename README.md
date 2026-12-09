@@ -2,13 +2,14 @@
 
 A clear, reliable gateway to every LLM.
 
-Yabane is a small, performance-oriented LLM gateway written in Rust. Its first release provides faithful streaming proxying for OpenAI-compatible and Anthropic APIs, plus a minimal provider admin console.
+Yabane is a small, performance-oriented LLM gateway written in Rust. Its first release provides faithful streaming proxying for OpenAI-compatible, Anthropic and native Gemini APIs, plus a minimal provider admin console.
 
 ## Features
 
 - OpenAI-compatible `POST /v1/chat/completions`
 - OpenAI Responses `POST /v1/responses`, including ChatGPT Plus/Pro OAuth subscription Endpoints
 - Anthropic Messages `POST /v1/messages`
+- Native Gemini `POST /v1/models/{provider/model}:generateContent` and `:streamGenerateContent?alt=sse` (no cross-protocol conversion)
 - Aggregated OpenAI-compatible `GET /v1/models`
 - Streaming upstream responses without buffering
 - Providers composed from one or more API endpoints
@@ -66,6 +67,27 @@ tests/e2e.sh
 ```
 
 With no argument, the suite rebuilds the debug binary first so embedded console assets match the working tree. Pass an explicit binary path, such as `tests/e2e.sh target/release/yabane`, only when testing an already-built artifact. Set `YABANE_E2E_KEEP=1` to keep the temporary data directory and logs of a failing run for inspection.
+
+## Native Gemini
+
+Choose **Google Gemini** as the Endpoint type, set its shared API root to `https://generativelanguage.googleapis.com/v1beta`, and add a Google API key as its credential. Model discovery follows Google's paginated native catalog. Yabane's client-facing root is always `/v1`, independent of the Provider root: an Endpoint configured with `/v1beta` or `/v1` retains that upstream version for both discovery and generation. Keep an existing OpenAI-compatible Google Endpoint separately if clients still need that surface.
+
+Pi can use the native Endpoint through this entry in `~/.pi/agent/models.json` (replace the origin and Provider ID):
+
+```json
+{
+  "providers": {
+    "yabane-gemini": {
+      "baseUrl": "https://your-yabane.example/v1",
+      "api": "google-generative-ai",
+      "apiKey": "$YABANE_API_KEY",
+      "models": [{"id": "google/gemini-4-hydrogen", "input": ["text", "image"], "reasoning": true}]
+    }
+  }
+}
+```
+
+Use a **Gateway** API key in `YABANE_API_KEY`, never the Google credential. Pi's Google SDK sends it in `x-goog-api-key`; native Gemini also accepts `Authorization: Bearer`. Existing OpenAI/Anthropic surfaces remain Bearer-only. The console getting-started guide has an explicit native-protocol choice and generates Pi and Shell examples. Model Router aliases work unchanged: for example, public `gemini4-xxx` can target Provider `google-ai-studio`, its Gemini Endpoint, and Provider model `models/gemini4-xxx` (or bare `gemini4-xxx`). The native `models/` resource prefix is not duplicated, and Pi continues to use the public alias as its model ID. Streaming is SSE; request/response bytes, tools, media and thought signatures pass through unchanged unless an explicit request Hook modifies them. Activity includes thinking tokens in output usage. This is native `generateContent` support, not Interactions or Live API support; file uploads/token counting are not exposed. Gemini does not convert to or from OpenAI/Anthropic, and Traffic Capture provides raw SSE only for this protocol.
 
 ## Usage value estimates
 

@@ -381,6 +381,25 @@ try {
       await audit(page, `${project.name}: price editor`);
       await checkControlFocus(page, project, '.pricing-target-options input', '.pricing-target-options label');
       await page.locator('#cancel-pricing-edit').click();
+      // GEMINI-06: protocol selection must generate a native Pi/Shell setup,
+      // and must not present OpenAI-only agents as usable for Gemini.
+      await page.evaluate(() => openHelp());
+      await page.locator('#help-protocol').selectOption('gemini');
+      const geminiConfig = JSON.parse(await page.locator('#help-pi-code').textContent());
+      assert.equal(geminiConfig.providers.yabane.api, 'google-generative-ai');
+      assert.equal(geminiConfig.providers.yabane.baseUrl, `${base}/v1`);
+      assert.equal(geminiConfig.providers.yabane.models[0].id, await page.locator('#help-model').inputValue());
+      assert.equal(await page.locator('#help-agent option[value="codex"]').evaluate(option => option.disabled), true);
+      assert.equal(await page.locator('#help-agent option[value="claude"]').evaluate(option => option.disabled), true);
+      await audit(page, `${project.name}: Gemini native guide`);
+      await noOverflow(page, `${project.name}: Gemini native guide`);
+      await page.locator('#help-dialog [data-help-tab="curl"]').click();
+      assert.match(await page.locator('#help-curl-code').textContent(), /\/v1\/models\/.+:generateContent/);
+      assert.match(await page.locator('#help-curl-code').textContent(), /x-goog-api-key/);
+      await page.locator('#help-protocol').selectOption('openai');
+      assert.equal(await page.locator('#help-agent option[value="codex"]').evaluate(option => option.disabled), false);
+      assert.equal(JSON.parse(await page.locator('#help-pi-code').textContent()).providers.yabane.api, 'openai-completions');
+      await page.keyboard.press('Escape');
       await openConsoleView(page, 'access');
       await checkControlFocus(page, project, '#auth-enabled', '.switch-label:has(#auth-enabled) .switch-track');
       await openConsoleView(page, 'activity');

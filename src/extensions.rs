@@ -184,6 +184,10 @@ fn native_endpoint_type_copy(api_type: crate::config::ApiType) -> (&'static str,
             ("Responses only", "Other caller APIs convert to Responses")
         }
         crate::config::ApiType::Anthropic => ("Anthropic", "Messages API"),
+        crate::config::ApiType::Gemini => (
+            "Google Gemini",
+            "Native generateContent and streamGenerateContent; no protocol conversion",
+        ),
         crate::config::ApiType::Extension(_) => ("Extension", "Provided by an Extension"),
     }
 }
@@ -734,6 +738,7 @@ fn reserved_header(name: &str) -> bool {
         "host"
             | "authorization"
             | "x-api-key"
+            | "x-goog-api-key"
             | "cookie"
             | "set-cookie"
             | "content-length"
@@ -1244,6 +1249,20 @@ pub(crate) mod tests {
             )
             .unwrap_err();
         assert_eq!(failure.extension_id, "remove-reserved-header");
+        assert_eq!(failure.source.code, "reserved_header");
+    }
+
+    #[test]
+    fn google_key_header_is_reserved_from_hooks() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-goog-api-key", HeaderValue::from_static("secret"));
+        let failure = registry()
+            .run_upstream_headers(
+                &context(),
+                &mut headers,
+                &[&RemoveReservedHeader("x-goog-api-key")],
+            )
+            .unwrap_err();
         assert_eq!(failure.source.code, "reserved_header");
     }
 

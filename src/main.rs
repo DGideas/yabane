@@ -17,6 +17,7 @@ mod endpoint_signin;
 mod error;
 mod extensions;
 mod gateway;
+mod gemini;
 mod health;
 mod limits;
 mod models;
@@ -224,6 +225,7 @@ async fn main() {
         .route("/v1/chat/completions", post(gateway::proxy_openai))
         .route("/v1/responses", post(gateway::proxy_openai))
         .route("/v1/messages", post(gateway::proxy_anthropic))
+        .route("/v1/models/{*model_action}", post(gateway::proxy_gemini))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::authorize,

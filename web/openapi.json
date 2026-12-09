@@ -3,7 +3,7 @@
   "info": {
     "title": "Yabane API",
     "version": "unversioned",
-    "description": "Yabane is a transparent LLM gateway. Inference endpoints proxy OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages to configured Providers. OpenAI Responses can explicitly target a ChatGPT Plus/Pro OAuth subscription Endpoint. Control endpoints manage Providers, Endpoints, Provider credentials, model routes, gateway access, and activity. Every action available in the web console is available here."
+    "description": "Yabane is a transparent LLM gateway. Inference endpoints proxy OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and native Gemini generation to configured Providers. Gemini is native-only with no cross-protocol conversion. OpenAI Responses can explicitly target a ChatGPT Plus/Pro OAuth subscription Endpoint. Control endpoints manage Providers, Endpoints, Provider credentials, model routes, gateway access, and activity. Every action available in the web console is available here."
   },
   "servers": [
     {
@@ -58,6 +58,12 @@
   ],
   "components": {
     "securitySchemes": {
+      "geminiGatewayKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-goog-api-key",
+        "description": "Gateway key for native Gemini only; never the Provider key. Authorization: Bearer is also accepted and takes precedence. URL query credentials are not accepted."
+      },
       "gatewayKey": {
         "type": "http",
         "scheme": "bearer",
@@ -1665,6 +1671,29 @@
     }
   },
   "paths": {
+    "/v1/models/{model_action}": {
+      "post": {
+        "tags": ["Inference"],
+        "summary": "Proxy native Gemini generation",
+        "description": "model_action is provider/model:generateContent or provider/model:streamGenerateContent (public route aliases also work). Only the routed URL model changes; JSON body and Provider response bytes, including tools and thought signatures, pass through unchanged unless an explicit Request Defaults Hook modifies the body. Requires a Gemini Endpoint; there is no cross-protocol fallback. Streaming uses SSE and alt=sse is added if omitted. Only alt=sse on streaming requests is accepted as a query; URL API keys are rejected. Provider credentials replace caller authentication. Usage includes thoughtsTokenCount in output; raw Gemini captures do not support response assembly. Interactions, Live, uploads and countTokens are not served.",
+        "security": [{"geminiGatewayKey": []}, {"gatewayKey": []}],
+        "parameters": [
+          {"name": "model_action", "in": "path", "required": true, "schema": {"type": "string"}, "example": "google/gemini-4-hydrogen:generateContent"},
+          {"name": "alt", "in": "query", "schema": {"type": "string", "enum": ["sse"]}, "description": "Only for streamGenerateContent; SSE is used even when omitted."}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}, "example": {"contents": [{"role": "user", "parts": [{"text": "Hello"}]}]}}}
+        },
+        "responses": {
+          "200": {"description": "Native GenerateContentResponse JSON or unchanged SSE bytes"},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"description": "Gateway key Provider scope denied"},
+          "502": {"description": "Provider connection failure"}
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -4309,7 +4338,7 @@
                   },
                   "api_type": {
                     "type": "string",
-                    "description": "Endpoint type identifier, either one Core implements or one an Extension declares. Core's own types are `openai_compatible`, `openai_chat_completions`, `openai_responses`, and `anthropic`; an Extension-declared type such as `openai_codex` or `codebuddy_cn` is available whenever its Extension is enabled."
+                    "description": "Endpoint type identifier, either one Core implements or one an Extension declares. Core's own types are `openai_compatible`, `openai_chat_completions`, `openai_responses`, `anthropic`, and `gemini`; an Extension-declared type such as `openai_codex` or `codebuddy_cn` is available whenever its Extension is enabled."
                   },
                   "base_url": {
                     "type": "string",

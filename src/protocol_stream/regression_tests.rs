@@ -304,6 +304,7 @@ fn refusal_streams_keep_the_reason_and_correct_part_lifecycle() {
         ] {
             let (events, result) = convert_stream(&input, source, target);
             let reason = match target {
+                Protocol::Gemini => unreachable!("Gemini has no conversion"),
                 Protocol::OpenAiChat => &result["choices"][0]["message"]["refusal"],
                 Protocol::OpenAiResponses => &result["output"][0]["content"][0]["refusal"],
                 Protocol::AnthropicMessages => &result["content"][0]["text"],
@@ -413,6 +414,7 @@ fn chat_final_usage_is_emitted_only_after_the_terminal_marker() {
             let aggregate: Value =
                 serde_json::from_slice(&converter.non_stream_response().unwrap()).unwrap();
             match target {
+                Protocol::Gemini => unreachable!("Gemini has no conversion"),
                 Protocol::OpenAiResponses => {
                     let terminal = final_events.last().unwrap();
                     assert_eq!(terminal["response"], aggregate);
@@ -849,6 +851,7 @@ fn provider_stream_errors_preserve_portable_details_and_end_once() {
                 assert_eq!(error["message"], message);
                 assert_eq!(error["code"], "server_is_overloaded");
                 match target {
+                    Protocol::Gemini => unreachable!("Gemini has no conversion"),
                     Protocol::OpenAiChat => assert_eq!(
                         error["type"],
                         source_type.unwrap_or("upstream_stream_error")
@@ -1010,6 +1013,7 @@ fn normal_stops_keep_final_usage_in_every_conversion_direction() {
             let terminal = events
                 .iter()
                 .find(|event| match target {
+                    Protocol::Gemini => unreachable!("Gemini has no conversion"),
                     Protocol::OpenAiChat => event
                         .pointer("/choices/0/finish_reason")
                         .is_some_and(|reason| !reason.is_null()),
@@ -1018,6 +1022,7 @@ fn normal_stops_keep_final_usage_in_every_conversion_direction() {
                 })
                 .unwrap();
             match target {
+                Protocol::Gemini => unreachable!("Gemini has no conversion"),
                 Protocol::OpenAiChat => {
                     assert_eq!(terminal["choices"][0]["finish_reason"], "stop");
                     assert_eq!(aggregate["choices"][0]["message"]["content"], "ok");

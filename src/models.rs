@@ -356,12 +356,21 @@ async fn fetch_models_with_timeout(
     provider: &Provider,
     timeout: Duration,
 ) -> Result<Vec<Model>, String> {
+    if endpoint.api_type == ApiType::Gemini {
+        return tokio::time::timeout(
+            timeout,
+            fetch_gemini_models(client, timeouts, endpoint, credential, provider),
+        )
+        .await
+        .map_err(|_| format!("{}: model discovery timed out", endpoint.id))?;
+    }
     let path = match endpoint.api_type {
         ApiType::OpenaiCompatible | ApiType::OpenaiChatCompletions | ApiType::OpenaiResponses => {
             "/v1/models"
         }
         ApiType::Extension(_) => unreachable!("Extension Endpoints publish their own catalog"),
         ApiType::Anthropic => "/v1/models?limit=1000",
+        ApiType::Gemini => unreachable!("Gemini discovery is paginated separately"),
     };
     let client = endpoint.client(client, timeouts)?;
     let mut request = client.get(join_upstream_url(&endpoint.base_url, path));
@@ -371,6 +380,7 @@ async fn fetch_models_with_timeout(
             | ApiType::OpenaiChatCompletions
             | ApiType::OpenaiResponses => request.bearer_auth(secret),
             ApiType::Extension(_) => unreachable!("Extension Endpoints publish their own catalog"),
+            ApiType::Gemini => unreachable!("Gemini discovery is paginated separately"),
             ApiType::Anthropic => request
                 .header("x-api-key", secret)
                 .header("anthropic-version", ANTHROPIC_VERSION),
@@ -404,7 +414,100 @@ async fn fetch_models_with_timeout(
         }
         ApiType::Extension(_) => unreachable!("Extension Endpoints publish their own catalog"),
         ApiType::Anthropic => parse_anthropic_models(&body, provider),
+        ApiType::Gemini => unreachable!("Gemini discovery is paginated separately"),
     }
+}
+
+/// Native discovery follows opaque page tokens, with one deadline around all
+/// pages and bounded responses; only advertised generation models are exposed.
+async fn fetch_gemini_models(
+    client: &reqwest::Client,
+    timeouts: UpstreamTimeouts,
+    endpoint: &ApiEndpoint,
+    credential: Option<&Credential>,
+    provider: &Provider,
+) -> Result<Vec<Model>, String> {
+    use futures_util::StreamExt;
+    let client = endpoint.client(client, timeouts)?;
+    let mut token = String::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut models = Vec::new();
+    for _ in 0..100 {
+        let mut request = client
+            .get(join_upstream_url(&endpoint.base_url, "/v1/models"))
+            .query(&[("pageSize", "1000")]);
+        if !token.is_empty() {
+            request = request.query(&[("pageToken", &token)]);
+        }
+        if let Some(secret) = credential.and_then(Credential::secret) {
+            request = request.header("x-goog-api-key", secret);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|_| format!("{}: Gemini model discovery transport failed", endpoint.id))?;
+        if !response.status().is_success() {
+            return Err(format!("{} returned {}", endpoint.id, response.status()));
+        }
+        let mut bytes = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| "Could not read Gemini model discovery".to_owned())?;
+            if bytes.len().saturating_add(chunk.len()) > 8 * 1024 * 1024 {
+                return Err("Gemini model discovery exceeded the 8 MiB page limit".to_owned());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let page: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "Invalid Gemini models response".to_owned())?;
+        if !page.is_object() {
+            return Err("Invalid Gemini models response".to_owned());
+        }
+        // Protobuf JSON may omit an empty repeated models field entirely.
+        let entries = match page.get("models") {
+            None => &[][..],
+            Some(value) => value
+                .as_array()
+                .ok_or("Gemini models must be an array")?
+                .as_slice(),
+        };
+        for entry in entries {
+            if !entry
+                .get("supportedGenerationMethods")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|methods| methods.iter().any(|method| method == "generateContent"))
+            {
+                continue;
+            }
+            let id = entry
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|name| name.strip_prefix("models/"))
+                .ok_or("Gemini model must have a models/ resource name")?;
+            crate::gemini::validate_model(id)?;
+            models.push(Model {
+                id: id.to_owned(),
+                object: model_object(),
+                owned_by: provider.id.clone(),
+                created: None,
+                context_window: entry
+                    .get("inputTokenLimit")
+                    .and_then(serde_json::Value::as_u64),
+            });
+        }
+        token = page
+            .get("nextPageToken")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if token.is_empty() {
+            return Ok(models);
+        }
+        if !seen.insert(token.clone()) {
+            return Err("Gemini model discovery repeated a page token".to_owned());
+        }
+    }
+    Err("Gemini model discovery exceeded 100 pages".to_owned())
 }
 
 fn parse_openai_models(body: &[u8], provider: &Provider) -> Result<Vec<Model>, String> {

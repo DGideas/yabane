@@ -2099,7 +2099,7 @@ function collectDefaultsRows(container, kind) {
     if (!name && !rawValue) return;
     if (!name) { error.textContent = `${kind === 'header' ? 'Header' : 'Field'} name is required.`; valid = false; return; }
     if (kind === 'header') {
-      const managedHeaders = ['host', 'authorization', 'x-api-key', 'cookie', 'set-cookie', 'chatgpt-account-id', 'originator', 'content-length', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
+      const managedHeaders = ['host', 'authorization', 'x-api-key', 'x-goog-api-key', 'cookie', 'set-cookie', 'chatgpt-account-id', 'originator', 'content-length', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
       const normalizedName = name.toLowerCase();
       if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) { error.textContent = 'Use a valid HTTP header name.'; valid = false; return; }
       if (Object.hasOwn(result, normalizedName)) { error.textContent = `Duplicate header “${name}”.`; valid = false; return; }
@@ -3211,6 +3211,8 @@ const helpDialog = $('#help-dialog');
 function openHelp(context = 'general', providerId = null) {
   helpDialog.dataset.context = context;
   helpDialog.dataset.provider = providerId || '';
+  const provider = providers.find(item => item.id === providerId);
+  $('#help-protocol').value = provider?.endpoints.length && provider.endpoints.every(endpoint => endpoint.api_type === 'gemini') ? 'gemini' : 'openai';
   selectHelpTab('agent');
   updateHelpGuide(providerId);
   showDialog(helpDialog);
@@ -3234,6 +3236,9 @@ function updateHelpGuide(preferredProviderId = null) {
   const preferredKey = preferredProviderId && authSettings.api_keys.find(key => key.secret && (!key.expires_at || key.expires_at * 1000 > Date.now()) && (!key.provider_ids.length || key.provider_ids.includes(preferredProviderId)));
   if (preferredKey) keySelect.value = preferredKey.secret || '';
   else if ([...keySelect.options].some(option => option.value === previousKey)) keySelect.value = previousKey;
+  const gemini = $('#help-protocol').value === 'gemini';
+  for (const option of $('#help-agent').options) option.disabled = gemini && option.value !== 'pi';
+  if (gemini) $('#help-agent').value = 'pi';
   const baseUrl = `${location.origin}/v1`; const model = modelSelect.value || 'provider/model-id'; const key = keySelect.value || 'sk-your-yabane-key';
   const context = helpDialog.dataset.context || 'general';
   const title = context === 'provider' && provider ? `Connect clients to ${provider.name}` : context === 'access' ? 'Connect clients to Yabane' : 'Connect your Agent to Yabane';
@@ -3241,7 +3246,7 @@ function updateHelpGuide(preferredProviderId = null) {
   $('#help-provider-check').innerHTML = `<b>${providers.length ? icon('check') : '1'}</b><span><strong>Connect a Provider</strong><small>${providers.length ? `${providers.length} configured` : 'Add an Endpoint and Provider credential'}</small></span>`;
   $('#help-key-check').innerHTML = `<b>${authSettings.api_keys.length ? icon('check') : '2'}</b><span><strong>Generate a Gateway key</strong><small>${authSettings.api_keys.length ? `${authSettings.api_keys.length} available` : 'Required while authentication is enabled'}</small></span>`;
   $('#help-model-check').innerHTML = `<b>${models.length ? icon('check') : '3'}</b><span><strong>Select a model</strong><small>${models.length ? `${models.length} available` : 'Refresh Provider model discovery'}</small></span>`;
-  $('#help-pi-code').textContent = JSON.stringify({providers: {yabane: {baseUrl, api: 'openai-completions', apiKey: '$YABANE_API_KEY', models: [{id: model, name: model}]} }}, null, 2);
+  $('#help-pi-code').textContent = JSON.stringify({providers: {yabane: {baseUrl, api: gemini ? 'google-generative-ai' : 'openai-completions', apiKey: '$YABANE_API_KEY', models: [{id: model, name: model}]} }}, null, 2);
   $('#help-pi-env').textContent = `export YABANE_API_KEY='${key}'`;
   $('#help-pi-run').textContent = `pi --provider yabane --model '${model}'`;
   $('#help-opencode-code').textContent = JSON.stringify({$schema: 'https://opencode.ai/config.json', provider: {yabane: {npm: '@ai-sdk/openai-compatible', name: 'Yabane', options: {baseURL: baseUrl, apiKey: '{env:YABANE_API_KEY}'}, models: {[model]: {name: model}}}}, model: `yabane/${model}`}, null, 2);
@@ -3255,12 +3260,13 @@ function updateHelpGuide(preferredProviderId = null) {
   $('#help-codex-code').textContent = `[model_providers.yabane]\nname = "Yabane"\nbase_url = "${baseUrl}"\nwire_api = "responses"\nenv_key = "YABANE_API_KEY"\n\nmodel_provider = "yabane"\nmodel = "${model}"`;
   $('#help-codex-env').textContent = `export YABANE_API_KEY='${key}'`;
   $('#help-base-url').textContent = baseUrl; $('#help-api-key').textContent = key; $('#help-model-id').textContent = model;
-  $('#help-curl-code').textContent = `curl '${baseUrl}/chat/completions' \\\n  -H 'Authorization: Bearer ${key}' \\\n  -H 'content-type: application/json' \\\n  -d '${JSON.stringify({model, messages: [{role: 'user', content: 'Hello'}]})}'`;
+  $('#help-curl-code').textContent = gemini ? `curl '${baseUrl}/models/${model}:generateContent' -H 'x-goog-api-key: ${key}' -H 'content-type: application/json' -d '${JSON.stringify({contents: [{role: 'user', parts: [{text: 'Hello'}]}]})}'` : `curl '${baseUrl}/chat/completions' \\\n  -H 'Authorization: Bearer ${key}' \\\n  -H 'content-type: application/json' \\\n  -d '${JSON.stringify({model, messages: [{role: 'user', content: 'Hello'}]})}'`;
   selectHelpTab($('.help-tabs [data-help-tab].active')?.dataset.helpTab || 'agent');
 }
 document.addEventListener('click', event => { const button = event.target.closest('.contextual-help'); if (button) openHelp(button.dataset.helpContext, button.dataset.provider); });
 $$('.close-help').forEach(button => button.addEventListener('click', () => helpDialog.close()));
 $('#help-model').addEventListener('change', updateHelpGuide); $('#help-key').addEventListener('change', updateHelpGuide);
+$('#help-protocol').addEventListener('change', updateHelpGuide);
 let helpHeightTransitionEnd;
 function selectHelpTab(tab) {
   const body = $('.help-body');
@@ -3821,6 +3827,7 @@ function protocolLabel(protocol) {
     openai_chat_completions: 'OpenAI Chat Completions',
     openai_responses: 'OpenAI Responses',
     anthropic_messages: 'Anthropic Messages',
+    gemini: 'Google Gemini',
   }[protocol] || 'Unknown';
 }
 /// The credential that carried a request is recorded as a stable ID plus the
@@ -4412,6 +4419,8 @@ function assembleCaptureResponse(protocol, parsed) {
   }
   if (protocol === 'openai_chat_completions') return assembleChatCompletion(parsed);
   if (protocol === 'anthropic_messages') return assembleAnthropicMessage(parsed);
+  // Gemini has no explicit stream-terminal marker, so a raw capture cannot
+  // prove completion or safely invent a non-streaming aggregate.
   return null;
 }
 function highlightJson(text) {
@@ -4445,7 +4454,7 @@ function renderCaptureBody(body, protocol, canAssemble) {
   captureDetailBody = body; const parsed = parseCaptureSse(body); captureDetailIsSse = parsed.events.length > 0; const assembled = canAssemble && captureDetailIsSse ? assembleCaptureResponse(protocol, parsed) : null;
   captureDetailAssembled = assembled ? JSON.stringify(assembled, null, 2) : ''; $('#capture-body-modes').hidden = parsed.events.length === 0;
   $('#capture-body-modes [data-capture-body-mode="assembled"]').disabled = !captureDetailAssembled;
-  const note = $('#capture-assembly-note'); note.textContent = parsed.events.length && !captureDetailAssembled ? 'A complete non-streaming response cannot be assembled because the capture is truncated, malformed, or has no terminal event.' : ''; note.hidden = !note.textContent;
+  const note = $('#capture-assembly-note'); note.textContent = parsed.events.length && !captureDetailAssembled ? (protocol === 'gemini' ? 'Gemini captures are available as raw SSE only; response assembly is not supported.' : 'A complete non-streaming response cannot be assembled because the capture is truncated, malformed, or has no terminal event.') : ''; note.hidden = !note.textContent;
   captureDetailBodyMode = captureDetailAssembled ? 'assembled' : 'raw'; renderCaptureBodyMode();
 }
 function renderCaptureDetail(direction) {

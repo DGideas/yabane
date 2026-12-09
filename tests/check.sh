@@ -43,7 +43,7 @@ stage default-build cargo build --locked
 for script in openapi-paths cooldown-copy cooldown-layout activity-outcomes activity-date-axis; do
   stage "$script" node "tests/$script.mjs"
 done
-for script in cooldown-history http-redirects reasoning-conversion stream-semantics activity-recovery client-disconnect stream-completion response-limits shutdown; do
+for script in gemini-native cooldown-history http-redirects reasoning-conversion stream-semantics activity-recovery client-disconnect stream-completion response-limits shutdown; do
   stage "$script" node "tests/$script.mjs" "$repo/target/debug/yabane"
 done
 if [[ $full == true ]]; then

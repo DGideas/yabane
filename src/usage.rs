@@ -198,7 +198,11 @@ fn event_ends_stream(protocol: Protocol, bytes: &[u8]) -> bool {
         return false;
     };
     match protocol {
-        Protocol::OpenAiChat => value.get("error").is_some_and(|error| !error.is_null()),
+        // Gemini has no [DONE] marker. Only an error frame proves completion
+        // before EOF: finishReason can precede a final usage-only frame.
+        Protocol::Gemini | Protocol::OpenAiChat => {
+            value.get("error").is_some_and(|error| !error.is_null())
+        }
         Protocol::OpenAiResponses => matches!(
             value.get("type").and_then(serde_json::Value::as_str),
             Some("response.completed" | "response.incomplete" | "response.failed" | "error")
@@ -215,7 +219,7 @@ fn event_reports_failure(protocol: Protocol, bytes: &[u8]) -> bool {
         return false;
     };
     match protocol {
-        Protocol::OpenAiChat | Protocol::OpenAiResponses => {
+        Protocol::Gemini | Protocol::OpenAiChat | Protocol::OpenAiResponses => {
             // A streaming event carries the response under `response`, while a
             // non-streaming body is the response object itself, so its terminal
             // status is a top-level field. Both are the same protocol failure.
@@ -260,6 +264,7 @@ fn merge_event_usage(protocol: Protocol, bytes: &[u8], combined: &mut TokenUsage
         Protocol::OpenAiChat | Protocol::OpenAiResponses => value
             .pointer("/response/usage")
             .or_else(|| value.get("usage")),
+        Protocol::Gemini => value.get("usageMetadata"),
         Protocol::AnthropicMessages => value
             .pointer("/message/usage")
             .or_else(|| value.get("usage")),
@@ -268,6 +273,19 @@ fn merge_event_usage(protocol: Protocol, bytes: &[u8], combined: &mut TokenUsage
         return;
     };
 
+    if protocol == Protocol::Gemini {
+        combined.input = combined
+            .input
+            .max(first_u64(usage, &[&["promptTokenCount"]]));
+        combined.output = combined.output.max(
+            first_u64(usage, &[&["candidatesTokenCount"]])
+                .saturating_add(first_u64(usage, &[&["thoughtsTokenCount"]])),
+        );
+        combined.cached = combined
+            .cached
+            .max(first_u64(usage, &[&["cachedContentTokenCount"]]));
+        return;
+    }
     let input = first_u64(usage, &[&["input_tokens"], &["prompt_tokens"]]);
     let output = first_u64(usage, &[&["output_tokens"], &["completion_tokens"]]);
     // ACTIVITY-16: cache reads have no single place across upstreams. DeepSeek
@@ -337,6 +355,16 @@ fn extract_finish_reason(protocol: Protocol, value: &serde_json::Value) -> Optio
     let reason = match protocol {
         Protocol::OpenAiChat => chat_reason(),
         Protocol::OpenAiResponses => responses_reason(),
+        Protocol::Gemini => value
+            .get("candidates")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|candidates| {
+                candidates.iter().find_map(|candidate| {
+                    candidate
+                        .get("finishReason")
+                        .and_then(serde_json::Value::as_str)
+                })
+            }),
         Protocol::AnthropicMessages => value
             .pointer("/delta/stop_reason")
             .or_else(|| value.get("stop_reason"))
@@ -389,6 +417,36 @@ fn first_u64_nonzero(value: &serde_json::Value, paths: &[&[&str]]) -> u64 {
 mod tests {
     use super::{TokenUsage, UsageTracker};
     use crate::protocol::Protocol;
+
+    /// GEMINI-05: cumulative usage includes thought tokens in output and keeps
+    /// prompt cache tokens as a subset, not additional input.
+    #[test]
+    fn gemini_usage_preserves_thought_tokens_and_trailing_usage() {
+        let value = br#"{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3,"thoughtsTokenCount":5,"cachedContentTokenCount":4}}"#;
+        let mut json = UsageTracker::new(Protocol::Gemini, false);
+        json.observe(value);
+        let (usage, failed) = json.finish();
+        assert!(!failed);
+        assert_eq!((usage.input, usage.output, usage.cached), (20, 8, 4));
+        assert_eq!(usage.finish_reason.as_deref(), Some("MAX_TOKENS"));
+        let mut stream = UsageTracker::new(Protocol::Gemini, true);
+        stream.observe(b"data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n");
+        assert!(
+            !stream.stream_ended(),
+            "generation finish must not discard later usage"
+        );
+        let event = format!("data: {}\r\n\r\n", std::str::from_utf8(value).unwrap());
+        for byte in event.bytes() {
+            stream.observe(&[byte]);
+        }
+        let (usage, failed) = stream.finish();
+        assert!(!failed);
+        assert_eq!((usage.input, usage.output, usage.cached), (20, 8, 4));
+        let mut error = UsageTracker::new(Protocol::Gemini, true);
+        error.observe(b"data: {\"error\":{\"code\":400}}\n\n");
+        assert!(error.stream_ended());
+        assert!(error.finish().1);
+    }
 
     /// Usage observation follows a stream that may be arbitrarily long, so a line
     /// longer than the cap is dropped instead of buffered, and later events are

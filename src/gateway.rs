@@ -5,7 +5,7 @@ use std::{
 
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::{Path, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::Response,
 };
@@ -42,6 +42,7 @@ enum ApiSurface {
     OpenAiChat,
     OpenAiResponses,
     Anthropic,
+    Gemini,
 }
 
 impl ApiSurface {
@@ -50,6 +51,7 @@ impl ApiSurface {
             Self::OpenAiChat => Protocol::OpenAiChat,
             Self::OpenAiResponses => Protocol::OpenAiResponses,
             Self::Anthropic => Protocol::AnthropicMessages,
+            Self::Gemini => Protocol::Gemini,
         }
     }
 
@@ -79,17 +81,19 @@ impl ApiSurface {
                 Self::OpenAiResponses,
                 ApiType::OpenaiCompatible | ApiType::OpenaiResponses
             ) | (Self::Anthropic, ApiType::Anthropic)
+                | (Self::Gemini, ApiType::Gemini)
         )
     }
 
     fn upstream_protocol(self, api_type: ApiType) -> Protocol {
         match api_type {
             ApiType::Anthropic => Protocol::AnthropicMessages,
+            ApiType::Gemini => Protocol::Gemini,
             ApiType::OpenaiResponses => Protocol::OpenAiResponses,
             ApiType::OpenaiChatCompletions => Protocol::OpenAiChat,
             ApiType::OpenaiCompatible | ApiType::Extension(_) => match self {
                 Self::OpenAiResponses => Protocol::OpenAiResponses,
-                Self::OpenAiChat | Self::Anthropic => Protocol::OpenAiChat,
+                Self::OpenAiChat | Self::Anthropic | Self::Gemini => Protocol::OpenAiChat,
             },
         }
     }
@@ -106,6 +110,25 @@ pub async fn proxy_openai(State(state): State<AppState>, request: Request) -> Re
 
 pub async fn proxy_anthropic(State(state): State<AppState>, request: Request) -> Response {
     route_request(state, request, ApiSurface::Anthropic).await
+}
+
+pub async fn proxy_gemini(
+    State(state): State<AppState>,
+    Path(model_action): Path<String>,
+    mut request: Request,
+) -> Response {
+    match crate::gemini::Generation::parse(&model_action, request.uri().query()) {
+        Ok(generation) => {
+            request.extensions_mut().insert(generation);
+        }
+        Err(message) => {
+            let mut response = api_error(StatusCode::BAD_REQUEST, message);
+            error::attach_request_id(&mut response, &request_id());
+            error::set_error_origin(&mut response, error::ErrorOrigin::Yabane);
+            return response;
+        }
+    }
+    route_request(state, request, ApiSurface::Gemini).await
 }
 
 async fn route_request(state: AppState, request: Request, surface: ApiSurface) -> Response {
@@ -141,15 +164,24 @@ async fn route_proxied(
     let request_started = Instant::now();
     let allowed_providers = auth::authorized_provider_ids(&request).map(<[String]>::to_vec);
     let gateway_api_key = auth::authorized_gateway_key(&request).cloned();
+    let generation = request
+        .extensions()
+        .get::<crate::gemini::Generation>()
+        .cloned();
     let (parts, body) = request.into_parts();
     let body = match read_body(body, MAX_BUFFERED_BODY_BYTES).await {
         Some(body) => body,
         None => return request_body_too_large(),
     };
-    let requested_streaming = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| value.get("stream").and_then(serde_json::Value::as_bool))
-        .unwrap_or(false);
+    let requested_streaming = generation
+        .as_ref()
+        .map(|generation| generation.streaming)
+        .unwrap_or_else(|| {
+            serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|value| value.get("stream").and_then(serde_json::Value::as_bool))
+                .unwrap_or(false)
+        });
     let ResolvedRoute {
         provider,
         endpoint,
@@ -159,7 +191,17 @@ async fn route_proxied(
         upstream_model,
         body,
         route,
-    } = match resolve_provider(&state, &body, surface, allowed_providers.as_deref()).await {
+    } = match resolve_provider(
+        &state,
+        &body,
+        surface,
+        allowed_providers.as_deref(),
+        generation
+            .as_ref()
+            .map(|generation| generation.model.as_str()),
+    )
+    .await
+    {
         Ok(resolved) => resolved,
         Err(err) => return api_error(err.status, err.message),
     };
@@ -238,15 +280,21 @@ async fn resolve_provider(
     body: &[u8],
     surface: ApiSurface,
     allowed_providers: Option<&[String]>,
+    path_model: Option<&str>,
 ) -> Result<ResolvedRoute, RoutingError> {
     let mut payload: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| RoutingError {
             status: StatusCode::BAD_REQUEST,
             message: "Request body must be valid JSON".to_owned(),
         })?;
-    let model = payload
-        .get("model")
-        .and_then(serde_json::Value::as_str)
+    if !payload.is_object() {
+        return Err(RoutingError {
+            status: StatusCode::BAD_REQUEST,
+            message: "Request body must be a JSON object".to_owned(),
+        });
+    }
+    let model = path_model
+        .or_else(|| payload.get("model").and_then(serde_json::Value::as_str))
         .ok_or_else(|| RoutingError {
             status: StatusCode::BAD_REQUEST,
             message: "Request body must contain a model".to_owned(),
@@ -347,6 +395,8 @@ async fn resolve_provider(
             .or_else(|| {
                 provider.endpoints.iter().find(|endpoint| {
                     endpoint_available(endpoint)
+                        && surface.protocol() != Protocol::Gemini
+                        && endpoint.api_type != ApiType::Gemini
                         && discovered.is_none_or(|endpoint_ids| endpoint_ids.contains(&endpoint.id))
                 })
             });
@@ -368,6 +418,11 @@ async fn resolve_provider(
         status: StatusCode::BAD_REQUEST,
         message: format!("Provider '{provider_id}' has no endpoint for model '{upstream_model}'"),
     })?;
+    if (surface.protocol() == Protocol::Gemini || endpoint.api_type == ApiType::Gemini)
+        && !surface.supports(endpoint.api_type, &state.extensions)
+    {
+        return Err(RoutingError { status: StatusCode::BAD_REQUEST, message: "Gemini requires a native Gemini Endpoint and caller; cross-protocol conversion is not supported".to_owned() });
+    }
     let (credential, credential_cooling) = if !endpoint.requires_credential {
         (None, false)
     } else if let Some(target) = route_target {
@@ -407,8 +462,16 @@ async fn resolve_provider(
 
     let endpoint = endpoint.clone();
     let upstream_model = upstream_model.to_owned();
-    payload["model"] = serde_json::Value::String(upstream_model.clone());
-    let body = serde_json::to_vec(&payload).expect("serialize validated request body");
+    let body = if path_model.is_some() {
+        crate::gemini::validate_model(&upstream_model).map_err(|message| RoutingError {
+            status: StatusCode::BAD_REQUEST,
+            message,
+        })?;
+        body.to_vec()
+    } else {
+        payload["model"] = serde_json::Value::String(upstream_model.clone());
+        serde_json::to_vec(&payload).expect("serialize validated request body")
+    };
     Ok(ResolvedRoute {
         provider,
         endpoint,
@@ -965,8 +1028,11 @@ async fn forward(state: AppState, request: ForwardRequest) -> Response {
         Protocol::OpenAiChat => "/v1/chat/completions",
         Protocol::OpenAiResponses => "/v1/responses",
         Protocol::AnthropicMessages => "/v1/messages",
+        Protocol::Gemini => "/v1/models",
     };
-    let mut target_path = if caller_protocol == upstream_protocol {
+    let mut target_path = if upstream_protocol == Protocol::Gemini {
+        crate::gemini::generation_path(&upstream_model, requested_streaming)
+    } else if caller_protocol == upstream_protocol {
         path_and_query.to_owned()
     } else {
         target_path.to_owned()
@@ -1033,9 +1099,13 @@ async fn forward(state: AppState, request: ForwardRequest) -> Response {
     // Request extensions and Endpoint implementations may explicitly rewrite or
     // remove the routed model. Activity must describe the final wire request, not
     // merely the route target selected before those transformations ran.
-    let sent_upstream_model = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| value.get("model")?.as_str().map(str::to_owned));
+    let sent_upstream_model = if upstream_protocol == Protocol::Gemini {
+        Some(upstream_model.clone())
+    } else {
+        serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|value| value.get("model")?.as_str().map(str::to_owned))
+    };
     let target = join_upstream_url(
         provider_endpoint_base_url(&endpoint.base_url, endpoint_implementation),
         &target_path,
@@ -1584,6 +1654,7 @@ fn sensitive_observed_header(name: &str) -> bool {
             | "proxy-authorization"
             | "proxy-authenticate"
             | "x-api-key"
+            | "x-goog-api-key"
             | "cookie"
             | "set-cookie"
             | "chatgpt-account-id"
@@ -1716,6 +1787,7 @@ fn sanitize_request_headers(
         header::AUTHORIZATION.as_str(),
         header::COOKIE.as_str(),
         "x-api-key",
+        "x-goog-api-key",
         "chatgpt-account-id",
         "originator",
         "openai-beta",
@@ -1761,6 +1833,10 @@ fn apply_core_upstream_headers(
     // never guesses a header for it.
     if let Some(secret) = credential.and_then(Credential::secret) {
         let (name, value) = match api_type {
+            ApiType::Gemini => (
+                HeaderName::from_static("x-goog-api-key"),
+                HeaderValue::from_str(secret),
+            ),
             ApiType::Anthropic => (
                 HeaderName::from_static("x-api-key"),
                 HeaderValue::from_str(secret),
@@ -1872,6 +1948,7 @@ fn protocol_from_extension(protocol: yabane_extension_api::Protocol) -> Protocol
         yabane_extension_api::Protocol::OpenAiChatCompletions => Protocol::OpenAiChat,
         yabane_extension_api::Protocol::OpenAiResponses => Protocol::OpenAiResponses,
         yabane_extension_api::Protocol::AnthropicMessages => Protocol::AnthropicMessages,
+        yabane_extension_api::Protocol::Gemini => Protocol::Gemini,
     }
 }
 
@@ -1880,6 +1957,7 @@ fn extension_protocol(protocol: Protocol) -> yabane_extension_api::Protocol {
         Protocol::OpenAiChat => yabane_extension_api::Protocol::OpenAiChatCompletions,
         Protocol::OpenAiResponses => yabane_extension_api::Protocol::OpenAiResponses,
         Protocol::AnthropicMessages => yabane_extension_api::Protocol::AnthropicMessages,
+        Protocol::Gemini => yabane_extension_api::Protocol::Gemini,
     }
 }
 

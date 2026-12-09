@@ -2693,6 +2693,7 @@ fn validate_extra_headers(
             "host"
                 | "authorization"
                 | "x-api-key"
+                | "x-goog-api-key"
                 | "cookie"
                 | "set-cookie"
                 | "chatgpt-account-id"
@@ -2717,9 +2718,16 @@ fn validate_extra_headers(
 
 fn validate_endpoint_base_url(value: &str) -> Result<(), &'static str> {
     let path = crate::config::base_url_path(value);
-    if ["/chat/completions", "/responses", "/messages", "/models"]
-        .iter()
-        .any(|suffix| path.ends_with(suffix))
+    if [
+        "/chat/completions",
+        "/responses",
+        "/messages",
+        "/models",
+        ":generateContent",
+        ":streamGenerateContent",
+    ]
+    .iter()
+    .any(|suffix| path.ends_with(suffix))
     {
         return Err("Endpoint base URL must be the shared API root, not a specific operation URL");
     }

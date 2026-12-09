@@ -8,6 +8,7 @@ pub enum Protocol {
     OpenAiChatCompletions,
     OpenAiResponses,
     AnthropicMessages,
+    Gemini,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

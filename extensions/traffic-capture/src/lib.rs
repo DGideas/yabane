@@ -623,6 +623,7 @@ fn protocol_name(protocol: Protocol) -> &'static str {
         Protocol::OpenAiChatCompletions => "openai_chat_completions",
         Protocol::OpenAiResponses => "openai_responses",
         Protocol::AnthropicMessages => "anthropic_messages",
+        Protocol::Gemini => "gemini",
     }
 }
 

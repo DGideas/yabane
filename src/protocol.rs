@@ -9,6 +9,7 @@ pub enum Protocol {
     OpenAiChat,
     OpenAiResponses,
     AnthropicMessages,
+    Gemini,
 }
 
 impl Protocol {
@@ -17,6 +18,7 @@ impl Protocol {
             Self::OpenAiChat => "openai_chat_completions",
             Self::OpenAiResponses => "openai_responses",
             Self::AnthropicMessages => "anthropic_messages",
+            Self::Gemini => "gemini",
         }
     }
 }
@@ -26,6 +28,9 @@ pub fn convert_request(body: &[u8], source: Protocol, target: Protocol) -> Resul
         return Ok(body.to_vec());
     }
 
+    if source == Protocol::Gemini || target == Protocol::Gemini {
+        return Err("Gemini requires a native Gemini Endpoint and caller; cross-protocol conversion is not supported".to_owned());
+    }
     let value: Value =
         serde_json::from_slice(body).map_err(|_| "Request body must be valid JSON".to_owned())?;
     let converted = match (source, target) {
@@ -103,6 +108,7 @@ impl CanonicalResponse {
             Protocol::OpenAiChat => Self::from_chat(value),
             Protocol::OpenAiResponses => Self::from_responses(value),
             Protocol::AnthropicMessages => Self::from_anthropic(value),
+            Protocol::Gemini => Err("Gemini response conversion is not supported".to_owned()),
         }
     }
 
@@ -292,6 +298,7 @@ impl CanonicalResponse {
             Protocol::OpenAiChat => self.render_chat(),
             Protocol::OpenAiResponses => Ok(self.render_responses()),
             Protocol::AnthropicMessages => self.render_anthropic(),
+            Protocol::Gemini => Err("Gemini response conversion is not supported".to_owned()),
         }
     }
 
