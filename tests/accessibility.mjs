@@ -43,12 +43,13 @@ const failures = [];
 let scans = 0;
 let fixtureSeeded = false;
 const views = ['home', 'providers', 'models', 'pricing', 'extensions', 'access', 'activity', 'management'];
-async function audit(page, label) {
+async function audit(page, label, scope = null, extraTags = []) {
   await page.addScriptTag({path: require.resolve('axe-core/axe.min.js')});
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async ({scope, extraTags}) => {
     await document.fonts.ready;
-    return axe.run(document, {runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}});
-  });
+    const root = scope ? document.querySelector(scope) : document;
+    return axe.run(root, {runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', ...extraTags]}});
+  }, {scope, extraTags});
   scans++;
   console.log(`Scanned ${label}: ${result.violations.length} violations`);
   for (const violation of result.violations) {
@@ -278,7 +279,7 @@ try {
       await checkControlFocus(page, project, '#next-step');
       await page.locator('#display-name').fill('Accessible fixture');
       await page.locator('#next-step').click();
-      await audit(page, `${project.name}: provider step 2`);
+      await audit(page, `${project.name}: provider step 2`, '#provider-dialog', ['wcag22aa']);
       await checkControlFocus(page, project, '#api-mode-switch [role="tab"]');
       await checkControlFocus(page, project, '#api-type-choices input', '#api-type-choices .choice');
       await checkControlFocus(page, project, '#openai-surface-box .surface-option');
@@ -289,7 +290,7 @@ try {
       await page.keyboard.press('ArrowRight');
       assert.equal(await modeTabs.nth(1).getAttribute('aria-selected'), 'true', 'provider-dialog: mode tab arrow selection');
       assert.equal(await modeTabs.nth(1).evaluate(tab => tab === document.activeElement), true, 'provider-dialog: mode tab arrow focus');
-      await audit(page, `${project.name}: provider step 2 integrations`);
+      await audit(page, `${project.name}: provider step 2 integrations`, '#provider-dialog', ['wcag22aa']);
       await modeTabs.first().click();
       await page.keyboard.press('Escape');
       await page.locator('#provider-dialog').waitFor({state: 'hidden'});
@@ -313,7 +314,8 @@ try {
       const dialogs = await page.locator('dialog').evaluateAll(nodes => nodes.map(node => node.id));
       for (const id of dialogs) {
         await page.evaluate(id => showDialog(document.getElementById(id)), id);
-        await audit(page, `${project.name}: ${id}`);
+        const wcag22Dialogs = ['provider-dialog', 'endpoint-dialog', 'help-dialog', 'route-dialog'];
+        await audit(page, `${project.name}: ${id}`, wcag22Dialogs.includes(id) ? `#${id}` : null, wcag22Dialogs.includes(id) ? ['wcag22aa'] : []);
         if (id === 'about-dialog') {
           await checkDecorativeMotion(page, '.about-facets,.about-arrows');
           await checkControlFocus(page, project, '#about-dialog .close-about');
@@ -324,7 +326,7 @@ try {
           await page.keyboard.press('ArrowRight');
           assert.equal(await tabs.nth(1).getAttribute('aria-selected'), 'true', `${id}: arrow selection`);
           assert.equal(await tabs.nth(1).evaluate(tab => tab === document.activeElement), true, `${id}: arrow focus`);
-          await audit(page, `${project.name}: ${id} second tab`);
+          await audit(page, `${project.name}: ${id} second tab`, wcag22Dialogs.includes(id) ? `#${id}` : null, wcag22Dialogs.includes(id) ? ['wcag22aa'] : []);
         }
         await page.evaluate(id => document.getElementById(id).close(), id);
       }
@@ -371,7 +373,7 @@ try {
       await page.keyboard.press('Escape');
       await openConsoleView(page, 'models');
       await page.evaluate(() => openRouteDialog(modelRoutes[0]));
-      await audit(page, `${project.name}: populated route editor`);
+      await audit(page, `${project.name}: populated route editor`, '#route-dialog', ['wcag22aa']);
       await page.locator('#route-dialog .route-provider .picker-trigger').first().focus();
       await page.keyboard.press('ArrowDown');
       await page.locator('#route-dialog [role="listbox"]:visible').waitFor();
@@ -379,7 +381,7 @@ try {
       assert.equal(await page.evaluate(() => document.activeElement.getAttribute('role')), 'option');
       await page.keyboard.press('Enter');
       await page.locator('#add-route-target').click();
-      await audit(page, `${project.name}: second route destination`);
+      await audit(page, `${project.name}: second route destination`, '#route-dialog', ['wcag22aa']);
       const duplicateIds = await page.evaluate(() => {
         const ids = [...document.querySelectorAll('[id]')].map(element => element.id);
         return ids.filter((id, index) => ids.indexOf(id) !== index);
@@ -392,22 +394,27 @@ try {
       await checkControlFocus(page, project, '.pricing-target-options input', '.pricing-target-options label');
       await page.locator('#cancel-pricing-edit').click();
       // GEMINI-06: protocol selection must generate a native Pi/Shell setup,
-      // and must not present OpenAI-only agents as usable for Gemini.
+      // and fixed-surface agents must not offer Gemini native wire selection.
       await page.evaluate(() => openHelp());
-      await page.locator('#help-protocol').selectOption('gemini');
+      await page.locator('#help-protocol-segmented [data-help-protocol="gemini"]').click();
       const geminiConfig = JSON.parse(await page.locator('#help-pi-code').textContent());
       assert.equal(geminiConfig.providers.yabane.api, 'google-generative-ai');
       assert.equal(geminiConfig.providers.yabane.baseUrl, `${base}/v1`);
       assert.equal(geminiConfig.providers.yabane.models[0].id, await page.locator('#help-model').inputValue());
-      assert.equal(await page.locator('#help-agent option[value="codex"]').evaluate(option => option.disabled), true);
-      assert.equal(await page.locator('#help-agent option[value="claude"]').evaluate(option => option.disabled), true);
-      await audit(page, `${project.name}: Gemini native guide`);
+      await page.locator('#help-agent-choices input[value="codex"]').check();
+      assert.equal(await page.locator('#help-protocol-segmented').isVisible(), false);
+      assert.equal(await page.locator('#help-protocol-code').textContent(), 'POST /v1/responses');
+      await page.locator('#help-agent-choices input[value="claude"]').check();
+      assert.equal(await page.locator('#help-protocol-segmented').isVisible(), false);
+      assert.equal(await page.locator('#help-protocol-code').textContent(), 'POST /v1/messages');
+      await page.locator('#help-agent-choices input[value="pi"]').check();
+      assert.equal(await page.locator('#help-protocol-segmented').isVisible(), true);
+      await audit(page, `${project.name}: Gemini native guide`, '#help-dialog', ['wcag22aa']);
       await noOverflow(page, `${project.name}: Gemini native guide`);
       await page.locator('#help-dialog [data-help-tab="curl"]').click();
       assert.match(await page.locator('#help-curl-code').textContent(), /\/v1\/models\/.+:generateContent/);
       assert.match(await page.locator('#help-curl-code').textContent(), /x-goog-api-key/);
-      await page.locator('#help-protocol').selectOption('openai');
-      assert.equal(await page.locator('#help-agent option[value="codex"]').evaluate(option => option.disabled), false);
+      await page.locator('#help-protocol-segmented [data-help-protocol="openai"]').click();
       assert.equal(JSON.parse(await page.locator('#help-pi-code').textContent()).providers.yabane.api, 'openai-completions');
       await page.keyboard.press('Escape');
       await openConsoleView(page, 'access');
