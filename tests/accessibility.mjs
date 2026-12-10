@@ -279,8 +279,18 @@ try {
       await page.locator('#display-name').fill('Accessible fixture');
       await page.locator('#next-step').click();
       await audit(page, `${project.name}: provider step 2`);
+      await checkControlFocus(page, project, '#api-mode-switch [role="tab"]');
       await checkControlFocus(page, project, '#api-type-choices input', '#api-type-choices .choice');
+      await checkControlFocus(page, project, '#openai-surface-box .surface-option');
       await checkControlFocus(page, project, '#requires-credential', '#provider-dialog .animated-checkbox');
+      await checkControlFocus(page, project, '#previous-step');
+      const modeTabs = page.locator('#api-mode-switch [role="tab"]');
+      await modeTabs.first().focus();
+      await page.keyboard.press('ArrowRight');
+      assert.equal(await modeTabs.nth(1).getAttribute('aria-selected'), 'true', 'provider-dialog: mode tab arrow selection');
+      assert.equal(await modeTabs.nth(1).evaluate(tab => tab === document.activeElement), true, 'provider-dialog: mode tab arrow focus');
+      await audit(page, `${project.name}: provider step 2 integrations`);
+      await modeTabs.first().click();
       await page.keyboard.press('Escape');
       await page.locator('#provider-dialog').waitFor({state: 'hidden'});
       await page.waitForFunction(() => document.activeElement === document.querySelector('#open-provider'));

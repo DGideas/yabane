@@ -92,6 +92,7 @@ function syncTabs() {
       if (tab.dataset.activityTab) panels = [$(`#activity-${tab.dataset.activityTab}-panel`)];
       if (tab.dataset.activityDataTab) panels = $$(`[data-activity-data-panel="${tab.dataset.activityDataTab}"]`);
       if (tab.dataset.helpTab) panels = tab.dataset.helpTab === 'agent' ? $$('[data-help-agent="true"]') : $$(`[data-help-panel="${tab.dataset.helpTab}"]`);
+      if (tab.dataset.apiMode) panels = $$(`[data-api-panel="${tab.dataset.apiMode}"]`);
       panels.filter(Boolean).forEach((panel, panelIndex) => {
         panel.id ||= `${tab.id}-panel-${panelIndex}`;
         panel.setAttribute('role', 'tabpanel');
@@ -301,24 +302,44 @@ function routeFromLocation() {
 window.addEventListener('popstate', routeFromLocation);
 requestAnimationFrame(routeFromLocation);
 
+const OPENAI_SURFACE_TYPES = ['openai_compatible', 'openai_chat_completions', 'openai_responses'];
+const STANDARD_SURFACE_NOTES = {
+  openai_compatible: 'Serves both <code>/chat/completions</code> and <code>/responses</code>; Anthropic &amp; Gemini callers convert automatically.',
+  openai_chat_completions: 'Forwards to <code>/chat/completions</code>; Responses, Anthropic &amp; Gemini callers convert to Chat Completions.',
+  openai_responses: 'Forwards to <code>/responses</code>; Chat Completions, Anthropic &amp; Gemini callers convert to Responses.'
+};
+let providerOpenAiSurface = 'openai_compatible';
+let legacyTypesVisible = false;
+
+function isOpenAiSurfaceType(id) { return OPENAI_SURFACE_TYPES.includes(id); }
+function standardFamilyForType(id) {
+  if (isOpenAiSurfaceType(id)) return 'openai';
+  return endpointType(id)?.native ? id : null;
+}
+
 function setProviderStep(step) {
   providerStep = step;
   $$('.form-step').forEach(element => { element.hidden = Number(element.dataset.step) !== step; });
-  $$('.step').forEach(element => element.classList.toggle('active', Number(element.dataset.stepDot) <= step));
+  $('#provider-step-kicker').textContent = step === 1 ? 'Step 1 of 2 · Provider identity' : 'Step 2 of 2 · API endpoint';
+  $('#step-description').textContent = step === 1 ? 'Choose the provider name and ID.' : 'Connect the first API endpoint.';
+  $('#previous-step').hidden = step !== 2;
   $('#next-step').hidden = step === 2;
   $('#create-provider').hidden = step !== 2;
-  $('#step-description').textContent = step === 1 ? 'Choose the provider name and ID.' : 'Connect the first API endpoint.';
-  (step === 1 ? $('#display-name') : $('#base-url')).focus();
+  const stepTwoFocus = !$('#base-url').closest('.field').hidden ? $('#base-url') : $('#initial-endpoint-id');
+  (step === 1 ? $('#display-name') : stepTwoFocus).focus();
 }
 
 function openProviderDialog() {
   providerForm.reset();
   providerForm.querySelector('.base-url-notice').textContent = '';
   delete $('#base-url').dataset.previousValue;
+  delete $('#base-url').dataset.declaredValue;
   providerIdEdited = false;
+  providerOpenAiSurface = 'openai_compatible';
+  legacyTypesVisible = false;
   $('#provider-error').textContent = '';
   $('#initial-endpoint-id').dataset.edited = '';
-  setApiType('openai_compatible');
+  setApiType(endpointType('openai_compatible') ? 'openai_compatible' : (endpointTypes[0]?.id || 'openai_compatible'));
   toggleCredentialRequirement();
   setProviderStep(1);
   showDialog(providerDialog);
@@ -326,6 +347,7 @@ function openProviderDialog() {
 $('#open-provider').addEventListener('click', openProviderDialog);
 $('#empty-add').addEventListener('click', openProviderDialog);
 $$('.close-dialog').forEach(button => button.addEventListener('click', () => providerDialog.close()));
+$('#previous-step').addEventListener('click', () => setProviderStep(1));
 $('#next-step').addEventListener('click', () => {
   const fields = $$('[data-step="1"] input');
   if (fields.every(field => field.reportValidity())) setProviderStep(2);
@@ -348,32 +370,209 @@ function endpointSignInRequired(typeId) { return Boolean(endpointSignIn(typeId))
 /// URL, or accounts arrive through its sign-in flow.
 function endpointDeclaredConnection(declaration) { return Boolean(declaration && (declaration.fixed_base_url || declaration.sign_in)); }
 
+function updateLegacyTypesVisibility() {
+  const cards = $$('#api-type-choices [data-deprecated="true"]');
+  cards.forEach(card => { card.hidden = !legacyTypesVisible; });
+  const toggle = $('#toggle-legacy-types');
+  if (toggle) {
+    toggle.hidden = cards.length === 0;
+    toggle.textContent = legacyTypesVisible ? 'Hide legacy' : `Show legacy (${cards.length})`;
+    toggle.setAttribute('aria-expanded', String(legacyTypesVisible));
+  }
+}
+
+function selectApiMode(mode) {
+  const current = $('#provider-api-type').value;
+  const nonNative = endpointTypes.filter(type => !type.native);
+  if (mode === 'integration' && nonNative.length) {
+    const active = nonNative.find(type => type.id === current) || nonNative.find(type => !type.deprecated) || nonNative[0];
+    if (active) setApiType(active.id);
+    return;
+  }
+  const standardFallback = endpointType(providerOpenAiSurface) ? providerOpenAiSurface : (endpointTypes.find(type => type.native)?.id || 'openai_compatible');
+  setApiType(standardFamilyForType(current) ? current : standardFallback);
+}
+
 function renderEndpointTypeChoices() {
   const choices = $('#api-type-choices');
-  const current = choices.querySelector('input[name="api_type"]:checked')?.value;
-  choices.replaceChildren(...endpointTypes.map(type => {
+  const current = $('#provider-api-type')?.value;
+  const nativeTypes = endpointTypes.filter(type => type.native);
+  const integrationTypes = endpointTypes.filter(type => !type.native);
+  const surfaceOptions = OPENAI_SURFACE_TYPES.map(id => endpointType(id)).filter(Boolean);
+  const otherStandard = nativeTypes.filter(type => !isOpenAiSurfaceType(type.id));
+
+  const standardPanel = document.createElement('div');
+  standardPanel.className = 'api-panel';
+  standardPanel.id = 'api-panel-standard';
+  standardPanel.dataset.apiPanel = 'standard';
+
+  const standardGrid = document.createElement('div');
+  standardGrid.className = 'choice-grid choice-grid-standard';
+  if (surfaceOptions.length) {
     const label = document.createElement('label');
     label.className = 'choice';
-    label.innerHTML = `<input type="radio" name="api_type" value="${escapeHtml(type.id)}"><strong>${escapeHtml(type.label)}</strong><small>${escapeHtml(type.description)}</small>`;
-    return label;
+    label.dataset.family = 'openai';
+    label.innerHTML = `<input type="radio" name="api_type_choice" value="__openai__"><strong>OpenAI</strong><small>Chat Completions &amp; Responses APIs</small>`;
+    standardGrid.append(label);
+  }
+  otherStandard.forEach(type => {
+    const label = document.createElement('label');
+    label.className = 'choice';
+    label.dataset.family = type.id;
+    label.innerHTML = `<input type="radio" name="api_type_choice" value="${escapeHtml(type.id)}"><strong>${escapeHtml(type.label)}</strong><small>${escapeHtml(type.description)}</small>`;
+    standardGrid.append(label);
+  });
+  standardPanel.append(standardGrid);
+
+  if (surfaceOptions.length) {
+    const surfaceBox = document.createElement('div');
+    surfaceBox.className = 'surface-box';
+    surfaceBox.id = 'openai-surface-box';
+    const buttons = surfaceOptions.map(type => {
+      const label = type.id === 'openai_compatible' ? 'Chat + Responses' : type.id === 'openai_chat_completions' ? 'Chat only' : 'Responses only';
+      return `<button type="button" class="surface-option" data-surface-type="${escapeHtml(type.id)}" aria-pressed="false">${label}</button>`;
+    }).join('');
+    surfaceBox.innerHTML = `<div class="surface-box-head"><strong>Supported OpenAI surfaces</strong><code id="provider-surface-code"></code></div><div class="surface-segmented" role="group" aria-label="Supported OpenAI surfaces">${buttons}</div><p class="surface-note" id="provider-surface-note"></p>`;
+    standardPanel.append(surfaceBox);
+  }
+
+  const integrationPanel = document.createElement('div');
+  integrationPanel.className = 'api-panel';
+  integrationPanel.id = 'api-panel-integration';
+  integrationPanel.dataset.apiPanel = 'integration';
+  integrationPanel.hidden = true;
+
+  if (integrationTypes.length) {
+    const integrationGrid = document.createElement('div');
+    integrationGrid.className = 'choice-grid choice-grid-2';
+    integrationTypes.forEach(type => {
+      const label = document.createElement('label');
+      label.className = 'choice';
+      label.dataset.family = type.id;
+      if (type.deprecated) label.dataset.deprecated = 'true';
+      label.innerHTML = `<input type="radio" name="api_type_choice" value="${escapeHtml(type.id)}"><strong>${escapeHtml(type.label)}</strong><small>${escapeHtml(type.description)}</small>`;
+      integrationGrid.append(label);
+    });
+    integrationPanel.append(integrationGrid);
+    const deprecatedCount = integrationTypes.filter(type => type.deprecated).length;
+    const footer = document.createElement('div');
+    footer.className = 'integrations-footer';
+    footer.innerHTML = `<span>Provider-specific authentication and wire adapters</span>${deprecatedCount ? `<button type="button" class="legacy-toggle" id="toggle-legacy-types" aria-expanded="false">Show legacy (${deprecatedCount})</button>` : ''}`;
+    integrationPanel.append(footer);
+  }
+
+  choices.replaceChildren(...(integrationTypes.length ? [standardPanel, integrationPanel] : [standardPanel]));
+  const modeSwitch = $('#api-mode-switch');
+  if (modeSwitch) modeSwitch.hidden = integrationTypes.length === 0;
+  const activeLabels = integrationTypes.filter(type => !type.deprecated).map(type => type.label);
+  const summary = $('#integration-mode-summary');
+  if (summary) summary.textContent = activeLabels.length ? activeLabels.join(' · ') : 'Extensions';
+
+  $$('#api-type-choices input[name="api_type_choice"]').forEach(input => input.addEventListener('change', () => {
+    const nextType = input.value === '__openai__'
+      ? (endpointType(providerOpenAiSurface) ? providerOpenAiSurface : (surfaceOptions[0]?.id || 'openai_compatible'))
+      : input.value;
+    setApiType(nextType);
   }));
-  $$('#api-type-choices input[name="api_type"]').forEach(input => input.addEventListener('change', () => setApiType(input.value)));
+  $$('#openai-surface-box .surface-option').forEach(button => button.addEventListener('click', () => {
+    providerOpenAiSurface = button.dataset.surfaceType;
+    setApiType(providerOpenAiSurface);
+  }));
+  const legacyToggle = $('#toggle-legacy-types');
+  if (legacyToggle) {
+    legacyToggle.addEventListener('click', () => {
+      legacyTypesVisible = !legacyTypesVisible;
+      updateLegacyTypesVisibility();
+    });
+  }
+
   const select = $('#endpoint-form [name="api_type"]');
-  if (select) select.replaceChildren(...endpointTypes.map(type => new Option(type.label, type.id)));
-  const chosen = endpointTypes.some(type => type.id === current) ? current : endpointTypes[0]?.id;
+  if (select) {
+    const groups = [];
+    const addGroup = (label, items) => {
+      if (!items.length) return;
+      const group = document.createElement('optgroup');
+      group.label = label;
+      items.forEach(type => group.append(new Option(type.label, type.id)));
+      groups.push(group);
+    };
+    addGroup('Standard API', nativeTypes);
+    addGroup('Integrations', integrationTypes.filter(type => !type.deprecated));
+    addGroup('Legacy', integrationTypes.filter(type => type.deprecated));
+    select.replaceChildren(...groups);
+  }
+
+  updateLegacyTypesVisibility();
+  syncTabs();
+  const chosen = endpointTypes.some(type => type.id === current) ? current : (surfaceOptions[0]?.id || endpointTypes[0]?.id);
   if (chosen) setApiType(chosen);
 }
+
 function setApiType(type) {
-  const input = $(`#api-type-choices input[name="api_type"][value="${type}"]`);
-  if (!input) return;
-  input.checked = true;
-  $$('#api-type-choices .choice').forEach(choice => choice.classList.toggle('selected', choice.contains(input)));
   const declaration = endpointType(type);
+  if (!declaration && endpointTypes.length) return;
+  if (declaration?.deprecated && !legacyTypesVisible) {
+    legacyTypesVisible = true;
+    updateLegacyTypesVisibility();
+  }
+  if (isOpenAiSurfaceType(type)) providerOpenAiSurface = type;
+
+  const hiddenInput = $('#provider-api-type');
+  if (hiddenInput) hiddenInput.value = type;
+
+  const family = standardFamilyForType(type);
+  const mode = family ? 'standard' : 'integration';
+  const radioValue = family === 'openai' ? '__openai__' : type;
+
+  $$('#api-mode-switch [role="tab"]').forEach(tab => tab.classList.toggle('active', tab.dataset.apiMode === mode));
+  const standardPanel = $('#api-panel-standard');
+  const integrationPanel = $('#api-panel-integration');
+  if (standardPanel) standardPanel.hidden = mode !== 'standard';
+  if (integrationPanel) integrationPanel.hidden = mode !== 'integration';
+  syncTabs();
+
+  const choiceInput = $(`#api-panel-${mode} input[name="api_type_choice"][value="${radioValue}"]`);
+  if (choiceInput) choiceInput.checked = true;
+  $$('#api-type-choices .choice').forEach(choice => choice.classList.toggle('selected', choice.contains(choiceInput)));
+
+  const surfaceBox = $('#openai-surface-box');
+  if (surfaceBox) {
+    const showSurface = family === 'openai';
+    surfaceBox.hidden = !showSurface;
+    if (showSurface) {
+      const surfaceType = isOpenAiSurfaceType(type) ? type : providerOpenAiSurface;
+      const surfaceCode = $('#provider-surface-code');
+      const surfaceNote = $('#provider-surface-note');
+      if (surfaceCode) surfaceCode.textContent = surfaceType;
+      if (surfaceNote) surfaceNote.innerHTML = STANDARD_SURFACE_NOTES[surfaceType] || escapeHtml(declaration?.description || '');
+      $$('#openai-surface-box .surface-option').forEach(button => {
+        const active = button.dataset.surfaceType === surfaceType;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', String(active));
+      });
+    }
+  }
+
   const declaredConnection = endpointDeclaredConnection(declaration);
   const base = $('#base-url');
   const endpointId = $('#initial-endpoint-id');
   if (!endpointId.dataset.edited) endpointId.value = declaration?.default_endpoint_id || type;
   [base.closest('.field'), $('#requires-credential').closest('.checkbox-row')].forEach(field => field.hidden = declaredConnection);
+  const declaredNotice = $('#provider-declared-connection');
+  if (declaredNotice) {
+    declaredNotice.hidden = !declaredConnection;
+    if (declaredConnection) {
+      if (declaration.fixed_base_url && declaration.sign_in) {
+        declaredNotice.innerHTML = `<strong>Fixed upstream endpoint:</strong> Uses <code>${escapeHtml(declaration.fixed_base_url)}</code> automatically. Click Connect account to sign in.`;
+      } else if (declaration.fixed_base_url) {
+        declaredNotice.innerHTML = `<strong>Fixed upstream endpoint:</strong> Uses <code>${escapeHtml(declaration.fixed_base_url)}</code> automatically.`;
+      } else {
+        declaredNotice.innerHTML = `<strong>Managed account connection:</strong> Click Connect account to sign in and link an account.`;
+      }
+    } else {
+      declaredNotice.textContent = '';
+    }
+  }
   if (declaredConnection) {
     if (base.dataset.declaredValue !== base.value) base.dataset.previousValue = base.value;
     base.dataset.declaredValue = declaration.fixed_base_url || '';
@@ -387,7 +586,7 @@ function setApiType(type) {
   $('#credential-secret').required = !declaredConnection && acceptsSecret && $('#requires-credential').checked;
   $('#create-provider').textContent = declaration?.sign_in ? 'Connect account' : 'Add provider';
 }
-$$('input[name="api_type"]').forEach(input => input.addEventListener('change', () => setApiType(input.value)));
+$$('#api-mode-switch [role="tab"]').forEach(tab => tab.addEventListener('click', () => selectApiMode(tab.dataset.apiMode)));
 $('#initial-endpoint-id').addEventListener('input', event => {
   event.target.value = slugify(event.target.value);
   event.target.dataset.edited = 'true';
@@ -411,9 +610,11 @@ function operationPathNotice(input) {
   notice.textContent = operation ? `This looks like a specific ${operation} operation URL. Use the shared API root instead: Yabane appends the operation path itself, and it never repeats a version segment the root already names.` : '';
 }
 $('#base-url').addEventListener('input', event => {
-  const hostname = new URL(event.target.value, 'http://invalid').hostname;
+  const parsed = new URL(event.target.value, 'http://invalid');
+  const hostname = parsed.hostname;
   if (hostname === 'api.anthropic.com' || hostname.endsWith('.anthropic.com')) setApiType('anthropic');
-  if (hostname.includes('openai.com') || hostname.includes('azure.com') || hostname === 'opencode.ai') setApiType('openai_compatible');
+  else if (hostname === 'generativelanguage.googleapis.com' && !parsed.pathname.includes('/openai')) setApiType('gemini');
+  else if (hostname.includes('openai.com') || hostname.includes('azure.com') || hostname === 'opencode.ai') setApiType('openai_compatible');
   operationPathNotice(event.target);
 });
 $('#endpoint-dialog [name="base_url"]').addEventListener('input', event => operationPathNotice(event.target));

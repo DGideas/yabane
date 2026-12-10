@@ -1505,7 +1505,8 @@
           "description",
           "default_endpoint_id",
           "credential_kinds",
-          "native"
+          "native",
+          "deprecated"
         ],
         "properties": {
           "id": {
@@ -1544,6 +1545,10 @@
           "native": {
             "type": "boolean",
             "description": "True when Core implements this Endpoint type rather than an Extension."
+          },
+          "deprecated": {
+            "type": "boolean",
+            "description": "True when the Endpoint type is superseded and hidden by default in creation forms."
           }
         }
       },

@@ -207,6 +207,7 @@ pub struct ProviderEndpointType {
     /// type accepts no identity; it does not inherit Core's `secret` kind.
     pub credential_kinds: &'static [ProviderCredentialKind],
     pub sign_in: Option<ProviderSignIn>,
+    pub deprecated: bool,
 }
 
 /// The identity material Core hands to an Endpoint implementation for one

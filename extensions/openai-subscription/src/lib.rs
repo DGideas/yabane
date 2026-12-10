@@ -148,7 +148,7 @@ impl ProviderEndpoint for OpenAiSubscriptionEndpoint {
         ProviderEndpointType {
             id: ENDPOINT_TYPE,
             display_name: "OpenAI subscription (legacy)",
-            description: "Responses API with ChatGPT Plus or Pro; superseded by the OpenAI Endpoint type",
+            description: "Responses API with ChatGPT Plus or Pro; superseded by ChatGPT subscription",
             default_endpoint_id: "chatgpt",
             fixed_base_url: Some(BASE_URL),
             upstream_protocol: Protocol::OpenAiResponses,
@@ -159,6 +159,7 @@ impl ProviderEndpoint for OpenAiSubscriptionEndpoint {
                 device_code: true,
                 browser: true,
             }),
+            deprecated: true,
         }
     }
 

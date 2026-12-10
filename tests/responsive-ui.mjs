@@ -713,16 +713,30 @@ for (const project of projects) {
       return control.right > box.right + 0.5 || control.left < box.left - 0.5 || control.bottom > box.bottom + 0.5 || control.top < box.top - 0.5;
     }).map(card => card.querySelector('input').value));
     if (choiceOverflow.length) throw new Error(`${project.name}: a hidden API type choice extends past the card that represents it (${choiceOverflow.join(', ')})`);
+    // Standard API offers clean protocol families with an orthogonal OpenAI surface selector.
+    if (await page.locator('#provider-api-type').inputValue() !== 'openai_compatible') throw new Error(`${project.name}: OpenAI compatible is not the initial API type`);
+    await page.locator('#openai-surface-box .surface-option[data-surface-type="openai_responses"]').click();
+    if (await page.locator('#provider-api-type').inputValue() !== 'openai_responses') throw new Error(`${project.name}: selecting an OpenAI surface did not update the selected API type`);
+    await page.locator('#api-type-choices input[value="anthropic"]').check();
+    if (await page.locator('#openai-surface-box').isVisible()) throw new Error(`${project.name}: switching away from OpenAI kept OpenAI surface choices visible`);
+    if (await page.locator('#provider-api-type').inputValue() !== 'anthropic') throw new Error(`${project.name}: selecting Anthropic did not update the selected API type`);
+    await page.locator('#api-type-choices input[value="__openai__"]').check();
+    if (await page.locator('#provider-api-type').inputValue() !== 'openai_responses') throw new Error(`${project.name}: returning to OpenAI did not remember the chosen OpenAI surface`);
+    // Integrations stay separated under their own tab, with deprecated types hidden until toggled.
+    await page.locator('#api-mode-integration').click();
+    if (await page.locator('#api-type-choices input[value="openai_codex"]').isVisible()) throw new Error(`${project.name}: deprecated Endpoint type is shown before toggling Show legacy`);
+    await page.locator('#toggle-legacy-types').click();
     await page.locator('#api-type-choices input[value="openai_codex"]').check();
     await page.waitForTimeout(150);
-    const emptyChoicePoint = await page.locator('#api-type-choices').evaluate(grid => {
+    const emptyChoicePoint = await page.locator('#api-type-choices').evaluate(container => {
+      const grid = container.querySelector('#api-panel-integration .choice-grid');
       const bounds = grid.getBoundingClientRect();
-      const cards = [...grid.querySelectorAll('label.choice')].map(card => card.getBoundingClientRect());
+      const cards = [...grid.querySelectorAll('label.choice')].filter(card => card.offsetParent).map(card => card.getBoundingClientRect());
       for (let y = bounds.top + 1; y < bounds.bottom; y += 3) {
         for (let x = bounds.left + 1; x < bounds.right; x += 3) {
           if (cards.some(card => x >= card.left - 0.5 && x <= card.right + 0.5 && y >= card.top - 0.5 && y <= card.bottom + 0.5)) continue;
           const hit = document.elementFromPoint(x, y);
-          if (hit === grid || hit === grid.parentElement) return [x, y];
+          if (hit && !hit.closest('label.choice, button, input')) return [x, y];
         }
       }
       return null;
@@ -730,7 +744,7 @@ for (const project of projects) {
     if (!emptyChoicePoint) throw new Error(`${project.name}: API type choices leave no space between the cards to test`);
     await page.mouse.click(emptyChoicePoint[0], emptyChoicePoint[1]);
     await page.waitForTimeout(150);
-    if (await page.locator('#api-type-choices input[name="api_type"]:checked').getAttribute('value') !== 'openai_codex') throw new Error(`${project.name}: clicking the space between API type cards replaced the selected Endpoint type`);
+    if (await page.locator('#provider-api-type').inputValue() !== 'openai_codex') throw new Error(`${project.name}: clicking the space between API type cards replaced the selected Endpoint type`);
     // Every Endpoint type the API publishes is offered by the console without a
     // console change, together with its own words and its fixed connection.
     const acmeChoice = page.locator('#api-type-choices label.choice').filter({has: page.locator('input[value="acme_plan"]')});
@@ -763,6 +777,8 @@ for (const project of projects) {
     await page.evaluate(() => document.querySelector('#open-provider').click());
     await page.locator('#display-name').fill('OpenAI subscription');
     await page.locator('#next-step').click();
+    await page.locator('#api-mode-integration').click();
+    await page.locator('#toggle-legacy-types').click();
     await page.locator('#api-type-choices input[value="openai_codex"]').check();
     if (await page.locator('#initial-endpoint-id').inputValue() !== 'chatgpt') throw new Error(`${project.name}: first endpoint does not expose the API-type default ID`);
     if (await page.locator('#base-url').isVisible()) throw new Error(`${project.name}: subscription setup exposes Base URL`);

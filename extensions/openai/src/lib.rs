@@ -556,8 +556,8 @@ impl ProviderEndpoint for OpenAiEndpoint {
     fn endpoint_type(&self) -> ProviderEndpointType {
         ProviderEndpointType {
             id: ENDPOINT_TYPE,
-            display_name: "OpenAI",
-            description: "Sign in with ChatGPT against the OpenAI Responses API",
+            display_name: "ChatGPT subscription",
+            description: "Sign in with ChatGPT Plus or Pro (OpenAI Responses API)",
             default_endpoint_id: "openai",
             fixed_base_url: Some(BASE_URL),
             upstream_protocol: Protocol::OpenAiResponses,
@@ -568,6 +568,7 @@ impl ProviderEndpoint for OpenAiEndpoint {
                 device_code: false,
                 browser: true,
             }),
+            deprecated: false,
         }
     }
 

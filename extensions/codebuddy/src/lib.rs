@@ -163,6 +163,7 @@ impl ProviderEndpoint for CodeBuddyEndpoint {
             surfaces: &[Protocol::OpenAiChatCompletions],
             credential_kinds: CREDENTIAL_KINDS,
             sign_in: None,
+            deprecated: false,
         }
     }
 

@@ -1045,6 +1045,7 @@ mod tests {
                 device_code: true,
                 browser: true,
             }),
+            deprecated: false,
         }
     }
 

@@ -143,6 +143,7 @@ pub struct EndpointTypeView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignInView>,
     pub native: bool,
+    pub deprecated: bool,
 }
 
 impl EndpointTypeView {
@@ -164,6 +165,7 @@ impl EndpointTypeView {
                 .collect(),
             sign_in: None,
             native: true,
+            deprecated: false,
         }
     }
 }
@@ -186,7 +188,7 @@ fn native_endpoint_type_copy(api_type: crate::config::ApiType) -> (&'static str,
         crate::config::ApiType::Anthropic => ("Anthropic", "Messages API"),
         crate::config::ApiType::Gemini => (
             "Google Gemini",
-            "Native generateContent and streamGenerateContent; no protocol conversion",
+            "Native generateContent; converts OpenAI & Anthropic callers",
         ),
         crate::config::ApiType::Extension(_) => ("Extension", "Provided by an Extension"),
     }
@@ -497,6 +499,7 @@ impl ExtensionRegistry {
                     browser: sign_in.browser,
                 }),
                 native: false,
+                deprecated: declaration.deprecated,
             });
         }
         endpoint_types
@@ -862,6 +865,7 @@ pub(crate) mod tests {
                     device_code: true,
                     browser: false,
                 }),
+                deprecated: false,
             }
         }
 

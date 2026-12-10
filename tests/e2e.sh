@@ -286,11 +286,12 @@ extensions=$(admin -f "$base/admin/extensions")
 # An OpenAI Endpoint type that signs in with ChatGPT fixes its own connection,
 # owns one signed-in account kind, and offers browser sign-in alone (ENDPOINT-46).
 [[ $(printf '%s' "$extensions" | jq -r '.[] | select(.id == "openai") | [.implementation, (.api_version | tostring), (.hooks | join(",")), (.enabled | tostring), (.endpoint_types | map(.id) | join(","))] | join(":")') == native_rust:1:provider_endpoint:true:openai ]]
-[[ $(admin -f "$base/admin/endpoint-types" | jq -r '[.[] | select(.id == "openai") | [(.label), (.native | tostring), (.fixed_base_url // "editable"), (.sign_in.device_code | tostring), (.sign_in.browser | tostring), (.credential_kinds | map(.id + ":" + .flow) | join(","))] | join("|")] | join("")') == 'OpenAI|false|https://api.openai.com/v1|false|true|openai_account:subscription' ]]
+[[ $(admin -f "$base/admin/endpoint-types" | jq -r '[.[] | select(.id == "openai") | [(.label), (.native | tostring), (.deprecated | tostring), (.fixed_base_url // "editable"), (.sign_in.device_code | tostring), (.sign_in.browser | tostring), (.credential_kinds | map(.id + ":" + .flow) | join(","))] | join("|")] | join("")') == 'ChatGPT subscription|false|false|https://api.openai.com/v1|false|true|openai_account:subscription' ]]
+[[ $(admin -f "$base/admin/endpoint-types" | jq -r '[.[] | select(.id == "openai_codex") | [(.deprecated | tostring)] | join("|")] | join("")') == 'true' ]]
 # A type that offers browser sign-in alone must not be asked for a device code,
 # and its browser flow registers the loopback address that this flow needs.
 [[ $(admin_status -X POST "$base/admin/endpoint-types/openai/sign-in/device-code" -H 'content-type: application/json' -d '{"provider_id":"openai-no-device","provider_name":"No device"}') == 400 ]]
-[[ $(jq -r '.error.message' response.json) == "OpenAI does not offer device-code sign-in" ]]
+[[ $(jq -r '.error.message' response.json) == "ChatGPT subscription does not offer device-code sign-in" ]]
 openai_oauth=$(admin -f -X POST "$base/admin/endpoint-types/openai/sign-in/oauth" -H 'content-type: application/json' -d '{"provider_id":"openai-platform","provider_name":"OpenAI Platform","endpoint_id":"openai"}')
 openai_oauth_url=$(printf '%s' "$openai_oauth" | jq -r .authorization_url)
 [[ $(printf '%s' "$openai_oauth" | jq -r .redirect_uri) == 'http://127.0.0.1:1455/auth/callback' ]]
