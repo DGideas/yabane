@@ -3252,11 +3252,10 @@ function updateHelpGuide(preferredProviderId = null) {
   $('#help-opencode-code').textContent = JSON.stringify({$schema: 'https://opencode.ai/config.json', provider: {yabane: {npm: '@ai-sdk/openai-compatible', name: 'Yabane', options: {baseURL: baseUrl, apiKey: '{env:YABANE_API_KEY}'}, models: {[model]: {name: model}}}}, model: `yabane/${model}`}, null, 2);
   $('#help-opencode-env').textContent = `export YABANE_API_KEY='${key}'`;
   // Claude Code appends `/v1/messages` to the base URL it is given and sends
-  // `ANTHROPIC_API_KEY` in the `x-api-key` header, which Yabane does not
-  // authenticate. This panel therefore names the bare origin, the variable
-  // Claude Code sends as `Authorization: Bearer`, and the selected model, so the
-  // request reaches Yabane instead of Claude Code's own model names.
-  $('#help-claude-env').textContent = `export ANTHROPIC_BASE_URL='${location.origin}'\nexport ANTHROPIC_AUTH_TOKEN='${key}'\nclaude --model '${model}'`;
+  // `ANTHROPIC_API_KEY` as `x-api-key` (which `/v1/messages` accepts and strips
+  // before forwarding). Naming the bare origin and selected model keeps Claude
+  // Code from asking Yabane for its own built-in model names.
+  $('#help-claude-env').textContent = `export ANTHROPIC_BASE_URL='${location.origin}'\nexport ANTHROPIC_API_KEY='${key}'\nclaude --model '${model}'`;
   $('#help-codex-code').textContent = `[model_providers.yabane]\nname = "Yabane"\nbase_url = "${baseUrl}"\nwire_api = "responses"\nenv_key = "YABANE_API_KEY"\n\nmodel_provider = "yabane"\nmodel = "${model}"`;
   $('#help-codex-env').textContent = `export YABANE_API_KEY='${key}'`;
   $('#help-base-url').textContent = baseUrl; $('#help-api-key').textContent = key; $('#help-model-id').textContent = model;

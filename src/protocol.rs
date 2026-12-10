@@ -1,8 +1,16 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 
+mod gemini_adapter;
 #[cfg(test)]
 mod regression_tests;
+
+#[cfg(test)]
+pub(crate) use gemini_adapter::encode_signature as gemini_adapter_signature;
+pub(crate) use gemini_adapter::{
+    function_call as gemini_function_call, termination as gemini_termination,
+    usage as gemini_usage, visible_text as gemini_visible_text,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Protocol {
@@ -28,12 +36,13 @@ pub fn convert_request(body: &[u8], source: Protocol, target: Protocol) -> Resul
         return Ok(body.to_vec());
     }
 
-    if source == Protocol::Gemini || target == Protocol::Gemini {
-        return Err("Gemini requires a native Gemini Endpoint and caller; cross-protocol conversion is not supported".to_owned());
+    if source == Protocol::Gemini {
+        return Err("Gemini callers require a native Gemini Endpoint; conversion from Gemini requests is not supported".to_owned());
     }
     let value: Value =
         serde_json::from_slice(body).map_err(|_| "Request body must be valid JSON".to_owned())?;
     let converted = match (source, target) {
+        (_, Protocol::Gemini) => gemini_adapter::request(value, source)?,
         (Protocol::OpenAiChat, Protocol::OpenAiResponses) => chat_to_responses(value)?,
         (Protocol::OpenAiChat, Protocol::AnthropicMessages) => chat_to_anthropic(value)?,
         (Protocol::OpenAiResponses, Protocol::OpenAiChat) => responses_to_chat(value)?,
@@ -73,12 +82,17 @@ struct CanonicalResponse {
     input_tokens: u64,
     output_tokens: u64,
     cached_tokens: u64,
+    /// The reasoning subset of output tokens, when the source reports it.
+    reasoning_tokens: Option<u64>,
 }
 
 struct CanonicalToolCall {
     id: String,
     name: String,
     arguments: Value,
+    /// A tagged Gemini thought signature, returned through the caller's own
+    /// opaque reasoning field (GEMINI-09).
+    signature: Option<String>,
 }
 
 impl CanonicalResponse {
@@ -108,7 +122,7 @@ impl CanonicalResponse {
             Protocol::OpenAiChat => Self::from_chat(value),
             Protocol::OpenAiResponses => Self::from_responses(value),
             Protocol::AnthropicMessages => Self::from_anthropic(value),
-            Protocol::Gemini => Err("Gemini response conversion is not supported".to_owned()),
+            Protocol::Gemini => gemini_adapter::response(value),
         }
     }
 
@@ -149,6 +163,7 @@ impl CanonicalResponse {
                         .to_owned(),
                     // PROXY-57: OpenAI arguments are an opaque JSON string.
                     arguments: Value::String(raw.to_owned()),
+                    signature: None,
                 }
             })
             .collect();
@@ -185,6 +200,7 @@ impl CanonicalResponse {
                 id: string_field(block, "id"),
                 name: string_field(block, "name"),
                 arguments: block.get("input").cloned().unwrap_or_else(|| json!({})),
+                signature: None,
             })
             .collect();
         let usage = value.get("usage");
@@ -255,6 +271,7 @@ impl CanonicalResponse {
                         .to_owned(),
                     name: string_field(item, "name"),
                     arguments: item.get("arguments").cloned().unwrap_or_else(|| json!({})),
+                    signature: None,
                 }),
                 _ => {}
             }
@@ -276,6 +293,9 @@ impl CanonicalResponse {
             .and_then(|usage| usage.pointer("/prompt_tokens_details/cached_tokens"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
+        self.reasoning_tokens = usage
+            .and_then(|usage| usage.pointer("/completion_tokens_details/reasoning_tokens"))
+            .and_then(Value::as_u64);
     }
 
     fn read_responses_usage(&mut self, usage: Option<&Value>) {
@@ -291,6 +311,9 @@ impl CanonicalResponse {
             .and_then(|usage| usage.pointer("/input_tokens_details/cached_tokens"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
+        self.reasoning_tokens = usage
+            .and_then(|usage| usage.pointer("/output_tokens_details/reasoning_tokens"))
+            .and_then(Value::as_u64);
     }
 
     fn render(&self, protocol: Protocol) -> Result<Value, String> {
@@ -298,7 +321,7 @@ impl CanonicalResponse {
             Protocol::OpenAiChat => self.render_chat(),
             Protocol::OpenAiResponses => Ok(self.render_responses()),
             Protocol::AnthropicMessages => self.render_anthropic(),
-            Protocol::Gemini => Err("Gemini response conversion is not supported".to_owned()),
+            Protocol::Gemini => Err("Conversion to Gemini responses is not supported".to_owned()),
         }
     }
 
@@ -322,18 +345,22 @@ impl CanonicalResponse {
         if !tool_calls.is_empty() {
             message["tool_calls"] = Value::Array(tool_calls);
         }
+        let mut usage = json!({
+            "prompt_tokens": self.input_tokens,
+            "completion_tokens": self.output_tokens,
+            "total_tokens": self.input_tokens + self.output_tokens,
+            "prompt_tokens_details": {"cached_tokens": self.cached_tokens}
+        });
+        if let Some(reasoning) = self.reasoning_tokens {
+            usage["completion_tokens_details"] = json!({"reasoning_tokens": reasoning});
+        }
         Ok(json!({
             "id": self.id,
             "object": "chat.completion",
             "created": self.created,
             "model": self.model,
             "choices": [{"index": 0, "message": message, "finish_reason": self.termination.chat_reason(!self.tool_calls.is_empty())?}],
-            "usage": {
-                "prompt_tokens": self.input_tokens,
-                "completion_tokens": self.output_tokens,
-                "total_tokens": self.input_tokens + self.output_tokens,
-                "prompt_tokens_details": {"cached_tokens": self.cached_tokens}
-            }
+            "usage": usage
         }))
     }
 
@@ -355,6 +382,9 @@ impl CanonicalResponse {
                 "Provider tool arguments cannot be represented as an Anthropic input object"
                     .to_owned()
             })?;
+            if let Some(signature) = &call.signature {
+                content.push(json!({"type": "redacted_thinking", "data": signature}));
+            }
             content.push(json!({
                 "type": "tool_use", "id": call.id, "name": call.name, "input": input
             }));
@@ -387,10 +417,17 @@ impl CanonicalResponse {
             output.push(json!({"id":format!("msg_refusal_{}", self.id), "type":"message", "status":self.termination.responses_status(), "role":"assistant",
                 "content":[{"type":"refusal", "refusal":self.refusal}]}));
         }
-        output.extend(self.tool_calls.iter().map(|call| json!({
-            "id": format!("fc_{}", call.id), "type": "function_call", "status": self.termination.responses_status(),
-            "call_id": call.id, "name": call.name, "arguments": arguments_string(&call.arguments)
-        })));
+        for call in &self.tool_calls {
+            if let Some(signature) = &call.signature {
+                output.push(json!({
+                    "id": format!("rs_{}", call.id), "type": "reasoning", "summary": [], "encrypted_content": signature
+                }));
+            }
+            output.push(json!({
+                "id": format!("fc_{}", call.id), "type": "function_call", "status": self.termination.responses_status(),
+                "call_id": call.id, "name": call.name, "arguments": arguments_string(&call.arguments)
+            }));
+        }
         json!({
             "id": self.id,
             "object": "response",
@@ -405,7 +442,7 @@ impl CanonicalResponse {
                 "input_tokens": self.input_tokens,
                 "input_tokens_details": {"cached_tokens": self.cached_tokens},
                 "output_tokens": self.output_tokens,
-                "output_tokens_details": {"reasoning_tokens": 0},
+                "output_tokens_details": {"reasoning_tokens": self.reasoning_tokens.unwrap_or(0)},
                 "total_tokens": self.input_tokens + self.output_tokens
             }
         })

@@ -149,6 +149,46 @@ pub struct AuthorizedGatewayKey {
     pub prefix: String,
 }
 
+fn gateway_secret<'a>(
+    path: &str,
+    headers: &'a axum::http::HeaderMap,
+) -> Result<&'a str, &'static str> {
+    let alternate_header = if path.starts_with("/v1/models/") {
+        Some((
+            "x-goog-api-key",
+            "Missing or invalid Gateway key: use x-goog-api-key or Authorization: Bearer",
+        ))
+    } else if path == "/v1/messages" {
+        Some((
+            "x-api-key",
+            "Missing or invalid Gateway key: use x-api-key or Authorization: Bearer",
+        ))
+    } else {
+        None
+    };
+    // Google and Anthropic SDKs send their API keys in surface-specific
+    // headers. An explicitly supplied Authorization never falls back to a
+    // second identity if it is invalid.
+    let secret = if let Some((header_name, _)) = alternate_header
+        && !headers.contains_key(header::AUTHORIZATION)
+    {
+        headers
+            .get(header_name)
+            .and_then(|value| value.to_str().ok())
+    } else {
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+    }
+    .filter(|value| !value.is_empty());
+    secret.ok_or_else(|| {
+        alternate_header
+            .map(|(_, message)| message)
+            .unwrap_or("Missing or invalid Authorization: Bearer header")
+    })
+}
+
 pub async fn authorize(
     State(state): State<AppState>,
     mut request: Request,
@@ -160,31 +200,9 @@ pub async fn authorize(
         request.extensions_mut().insert(AuthorizedProviders(None));
         return next.run(request).await;
     }
-    // Google SDKs send their API key in this header. Other surfaces keep their
-    // Bearer-only contract, and an explicitly supplied Authorization never falls
-    // back to a second identity if it is invalid.
-    let native_gemini = request.uri().path().starts_with("/v1/models/");
-    let Some(secret) = if native_gemini && !request.headers().contains_key(header::AUTHORIZATION) {
-        request
-            .headers()
-            .get("x-goog-api-key")
-            .and_then(|value| value.to_str().ok())
-    } else {
-        request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-    }
-    .filter(|value| !value.is_empty()) else {
-        return api_error(
-            StatusCode::UNAUTHORIZED,
-            if native_gemini {
-                "Missing or invalid Gateway key: use x-goog-api-key or Authorization: Bearer"
-            } else {
-                "Missing or invalid Authorization: Bearer header"
-            },
-        );
+    let secret = match gateway_secret(request.uri().path(), request.headers()) {
+        Ok(secret) => secret,
+        Err(message) => return api_error(StatusCode::UNAUTHORIZED, message),
     };
     let secret_hash = hash_secret(secret);
     let current_time = now();
@@ -304,5 +322,69 @@ mod tests {
             Some(["allowed-provider".to_owned()].as_slice())
         );
         assert_eq!(authorized_gateway_key(&request).unwrap().id, "key-id");
+    }
+
+    #[test]
+    fn surface_headers_accept_only_their_own_protocol_without_bearer_fallback() {
+        let headers = |pairs: &[(&str, &str)]| {
+            let mut map = axum::http::HeaderMap::new();
+            for (name, value) in pairs {
+                map.insert(
+                    axum::http::header::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                    value.parse().unwrap(),
+                );
+            }
+            map
+        };
+
+        assert_eq!(
+            super::gateway_secret("/v1/messages", &headers(&[("x-api-key", "sk-anth")])),
+            Ok("sk-anth")
+        );
+        assert_eq!(
+            super::gateway_secret(
+                "/v1/messages",
+                &headers(&[
+                    ("authorization", "Bearer sk-bearer"),
+                    ("x-api-key", "sk-anth")
+                ]),
+            ),
+            Ok("sk-bearer")
+        );
+        assert!(
+            super::gateway_secret(
+                "/v1/messages",
+                &headers(&[("authorization", "Basic nope"), ("x-api-key", "sk-anth")]),
+            )
+            .is_err()
+        );
+        assert!(
+            super::gateway_secret("/v1/messages", &headers(&[("x-goog-api-key", "sk-goog")]),)
+                .is_err()
+        );
+        assert!(
+            super::gateway_secret(
+                "/v1/chat/completions",
+                &headers(&[("x-api-key", "sk-anth")]),
+            )
+            .is_err()
+        );
+        assert!(
+            super::gateway_secret("/v1/models", &headers(&[("x-api-key", "sk-anth")])).is_err()
+        );
+        assert_eq!(
+            super::gateway_secret(
+                "/v1/models/google/gemini:generateContent",
+                &headers(&[("x-goog-api-key", "sk-goog")]),
+            ),
+            Ok("sk-goog")
+        );
+        assert!(
+            super::gateway_secret(
+                "/v1/models/google/gemini:generateContent",
+                &headers(&[("x-api-key", "sk-anth")]),
+            )
+            .is_err()
+        );
     }
 }

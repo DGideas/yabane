@@ -9,7 +9,7 @@ Yabane is a small, performance-oriented LLM gateway written in Rust. Its first r
 - OpenAI-compatible `POST /v1/chat/completions`
 - OpenAI Responses `POST /v1/responses`, including ChatGPT Plus/Pro OAuth subscription Endpoints
 - Anthropic Messages `POST /v1/messages`
-- Native Gemini `POST /v1/models/{provider/model}:generateContent` and `:streamGenerateContent?alt=sse` (no cross-protocol conversion)
+- Native Gemini `POST /v1/models/{provider/model}:generateContent` and `:streamGenerateContent?alt=sse`; Chat Completions, Responses and Anthropic Messages callers can also reach Gemini Endpoints through explicit conversion
 - Aggregated OpenAI-compatible `GET /v1/models`
 - Streaming upstream responses without buffering
 - Providers composed from one or more API endpoints
@@ -87,7 +87,9 @@ Pi can use the native Endpoint through this entry in `~/.pi/agent/models.json` (
 }
 ```
 
-Use a **Gateway** API key in `YABANE_API_KEY`, never the Google credential. Pi's Google SDK sends it in `x-goog-api-key`; native Gemini also accepts `Authorization: Bearer`. Existing OpenAI/Anthropic surfaces remain Bearer-only. The console getting-started guide has an explicit native-protocol choice and generates Pi and Shell examples. Model Router aliases work unchanged: for example, public `gemini4-xxx` can target Provider `google-ai-studio`, its Gemini Endpoint, and Provider model `models/gemini4-xxx` (or bare `gemini4-xxx`). The native `models/` resource prefix is not duplicated, and Pi continues to use the public alias as its model ID. Streaming is SSE; request/response bytes, tools, media and thought signatures pass through unchanged unless an explicit request Hook modifies them. Activity includes thinking tokens in output usage. This is native `generateContent` support, not Interactions or Live API support; file uploads/token counting are not exposed. Gemini does not convert to or from OpenAI/Anthropic, and Traffic Capture provides raw SSE only for this protocol.
+Use a **Gateway** API key in `YABANE_API_KEY`, never the Google credential. Pi's Google SDK sends it in `x-goog-api-key`; native Gemini also accepts `Authorization: Bearer`. OpenAI surfaces remain Bearer-only, while Anthropic Messages (`POST /v1/messages`) accepts `x-api-key` when `Authorization` is absent as well as `Authorization: Bearer`. The console getting-started guide has an explicit native-protocol choice and generates Pi and Shell examples. Model Router aliases work unchanged: for example, public `gemini4-xxx` can target Provider `google-ai-studio`, its Gemini Endpoint, and Provider model `models/gemini4-xxx` (or bare `gemini4-xxx`). The native `models/` resource prefix is not duplicated, and Pi continues to use the public alias as its model ID. Streaming is SSE; request/response bytes, tools, media and thought signatures pass through unchanged unless an explicit request Hook modifies them. Activity includes thinking tokens in output usage. This is native `generateContent` support, not Interactions or Live API support; file uploads/token counting are not exposed. Native Gemini callers are never converted to OpenAI/Anthropic, and Traffic Capture provides raw SSE only for this protocol.
+
+Codex, Claude Code and other OpenAI/Anthropic clients can use a Gemini Endpoint through conversion (GEMINI-07..10): requests become Gemini `generateContent`/`streamGenerateContent`, and responses return in the caller's protocol. Gemini thought signatures return to Responses callers as `reasoning.encrypted_content` and to Anthropic callers as `redacted_thinking`, so tool-calling turns keep Gemini's reasoning state; Chat callers have no such field and use Gemini's documented signature-skip value instead. Reasoning effort `minimal`/`low`/`medium`/`high` maps to Gemini `thinkingLevel`, and Anthropic thinking budgets to `thinkingBudget`.
 
 ## Usage value estimates
 

@@ -1,4 +1,5 @@
-// GEMINI-01..06: native content, routing, credentials, discovery, SSE and accounting.
+// GEMINI-01..10: native content, routing, credentials, discovery, SSE, accounting
+// and conversion from the OpenAI/Anthropic surfaces.
 // Loopback only, fake keys, private data directory; no production configuration.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -140,8 +141,79 @@ try {
   }
   assert.equal((await call(endpoint, undefined, '[]')).status, 400);
   assert.equal(exchanges.length, before, 'invalid requests never reach Provider');
-  const openai = await request(`${base}/v1/chat/completions`, { method: 'POST', ...json({ model: 'google/gemini-4-hydrogen', messages: [] }), headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` } });
-  assert.equal(openai.status, 400); assert.equal(exchanges.length, before);
+  // GEMINI-07..10: OpenAI/Anthropic callers reach the Gemini Endpoint through
+  // conversion, and Gemini signatures round-trip through the caller's opaque fields.
+  const bearer = { 'content-type': 'application/json', authorization: `Bearer ${key}` };
+  const post = (route, body) => request(`${base}${route}`, { method: 'POST', headers: bearer, body: JSON.stringify(body) });
+  const sent = () => JSON.parse(exchanges.at(-1).body);
+  const tools = [{ type: 'function', name: 'lookup', parameters: { type: 'object', properties: { n: { type: 'integer' } } } }];
+  const converted = await post('/v1/responses', { model: 'google/gemini-4-hydrogen', input: 'Hi', instructions: 'Be brief', reasoning: { effort: 'medium' }, tools, store: false });
+  assert.equal(converted.status, 200);
+  assert.equal(converted.headers.get('x-yabane-protocol-conversion'), 'gemini->openai_responses');
+  assert.equal(exchanges.at(-1).url, '/v1beta/models/gemini-4-hydrogen:generateContent');
+  assert.equal(exchanges.at(-1).headers['x-goog-api-key'], 'provider-secret');
+  assert.deepEqual(sent(), {
+    contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
+    systemInstruction: { parts: [{ text: 'Be brief' }] },
+    tools: [{ functionDeclarations: [{ name: 'lookup', parametersJsonSchema: tools[0].parameters }] }],
+    generationConfig: { thinkingConfig: { thinkingLevel: 'medium' } },
+  }, 'fresh Gemini body: no model, store or other caller-only fields');
+  const answer = await converted.json();
+  assert.deepEqual(answer.output.map(item => item.type), ['reasoning', 'function_call']);
+  const [reasoning, functionCall] = answer.output;
+  assert.match(reasoning.encrypted_content, /^yabane-gemini-v1:[A-Za-z0-9_-]+:opaque-signature$/);
+  assert.equal(functionCall.arguments, '{"n":7}');
+  assert.deepEqual([answer.usage.input_tokens, answer.usage.output_tokens, answer.usage.input_tokens_details.cached_tokens], [20, 8, 4]);
+  const replay = await post('/v1/responses', { model: 'google/gemini-4-hydrogen', stream: true, tools, input: [
+    { role: 'user', content: 'Hi' }, reasoning, functionCall, { type: 'function_call_output', call_id: functionCall.call_id, output: '42' },
+  ] });
+  assert.equal(replay.status, 200);
+  const replayEvents = await replay.text();
+  assert.equal(exchanges.at(-1).url, '/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse');
+  assert.deepEqual(sent().contents.slice(1), [
+    { role: 'model', parts: [{ functionCall: { name: 'lookup', args: { n: 7 }, id: functionCall.call_id }, thoughtSignature: 'opaque-signature' }] },
+    { role: 'user', parts: [{ functionResponse: { id: functionCall.call_id, name: 'lookup', response: { output: '42' } } }] },
+  ], 'the tagged signature returns to its function call');
+  assert.match(replayEvents, /event: response\.completed/);
+  assert.match(replayEvents, /"input_tokens":20/, 'trailing usage-only frame is included');
+  const anthropic = await post('/v1/messages', { model: 'google/gemini-4-hydrogen', max_tokens: 64, stream: true, messages: [{ role: 'user', content: 'Hi' }] });
+  assert.equal(anthropic.status, 200);
+  assert.equal(anthropic.headers.get('x-yabane-protocol-conversion'), 'gemini->anthropic_messages');
+  const anthropicEvents = await anthropic.text();
+  assert.match(anthropicEvents, /"type":"redacted_thinking","data":"yabane-gemini-v1:[A-Za-z0-9_-]+:opaque-signature"/);
+  assert.match(anthropicEvents, /"stop_reason":"tool_use"/);
+  assert.match(anthropicEvents, /event: message_stop/);
+  assert.deepEqual(sent().generationConfig, { maxOutputTokens: 64 });
+  const anthropicXApiKey = await request(`${base}/v1/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': key },
+    body: JSON.stringify({ model: 'google/gemini-4-hydrogen', max_tokens: 64, messages: [{ role: 'user', content: 'Hi' }] }),
+  });
+  assert.equal(anthropicXApiKey.status, 200, 'Anthropic surface accepts Gateway key in x-api-key');
+  assert.equal(exchanges.at(-1).headers['x-api-key'], undefined, 'caller x-api-key is stripped before forwarding');
+  assert.equal(exchanges.at(-1).headers['x-goog-api-key'], 'provider-secret');
+  assert.equal((await request(`${base}/v1/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer wrong', 'x-api-key': key },
+    body: JSON.stringify({ model: 'google/gemini-4-hydrogen', max_tokens: 64, messages: [{ role: 'user', content: 'Hi' }] }),
+  })).status, 401, 'explicit Authorization does not fall back to x-api-key');
+  assert.equal((await request(`${base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': key },
+    body: JSON.stringify({ model: 'google/gemini-4-hydrogen', messages: [{ role: 'user', content: 'Hi' }] }),
+  })).status, 401, 'x-api-key is accepted only on /v1/messages');
+  const chat = await post('/v1/chat/completions', { model: 'google/gemini-4-hydrogen', messages: [
+    { role: 'user', content: 'Hi' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'c1', content: 'ok' },
+  ] });
+  assert.equal(chat.status, 200);
+  assert.equal((await chat.json()).choices[0].finish_reason, 'tool_calls');
+  assert.equal(sent().contents[1].parts[0].thoughtSignature, 'skip_thought_signature_validator', 'Chat has no signature field');
+  const beforeInvalid = exchanges.length;
+  const unsupported = await post('/v1/chat/completions', { model: 'google/gemini-4-hydrogen', messages: [{ role: 'user', content: 'Hi' }], reasoning_effort: 'xhigh' });
+  assert.equal(unsupported.status, 400);
+  assert.equal(exchanges.length, beforeInvalid, 'unrepresentable controls fail before the Provider');
   assert.equal((await request(`${base}/v1/models`, { headers: { 'x-goog-api-key': key } })).status, 401, 'Google header is accepted only on native Gemini');
   const models = await request(`${base}/v1/models`, { headers: { authorization: `Bearer ${key}` } });
   assert.ok((await models.json()).data.some(model => model.id === 'google/gemini-4-hydrogen'));
@@ -162,8 +234,9 @@ try {
       routerChecks.push({ requestId: result.headers.get('x-yabane-request-id'), pattern, target });
     }
   }
-  const incompatibleAlias = await request(`${base}/v1/responses`, { method: 'POST', ...json({ model: 'hydrogen', input: 'fixture' }), headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` } });
-  assert.equal(incompatibleAlias.status, 400, 'explicit route does not enable Gemini conversion');
+  const convertedAlias = await request(`${base}/v1/responses`, { method: 'POST', ...json({ model: 'hydrogen', input: 'fixture' }), headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` } });
+  assert.equal(convertedAlias.status, 200, 'an explicit route to a Gemini Endpoint serves converted callers'); await convertedAlias.text();
+  assert.equal(exchanges.at(-1).url, '/v1beta/models/google/namespaced:generateContent');
   for (const status of [400, 429, 307]) {
     providerStatus = status;
     const error = await call(); assert.equal(error.status, status);
@@ -178,8 +251,12 @@ try {
   const activity = await admin('/admin/activity/logs');
   const logs = Array.isArray(activity) ? activity : activity.requests || activity.records;
   assert.ok(logs, `activity shape ${Object.keys(activity)}`);
-  const log = logs.find(log => log.model === 'google/gemini-4-hydrogen' && log.status === 200 && log.streaming);
+  const log = logs.find(log => log.model === 'google/gemini-4-hydrogen' && log.status === 200 && log.streaming && log.caller_protocol === 'gemini');
   assert.ok(log, 'streaming native Activity recorded');
+  const convertedLog = logs.find(log => log.caller_protocol === 'openai_responses' && log.upstream_protocol === 'gemini' && log.streaming);
+  assert.ok(convertedLog, 'converted Gemini Activity recorded');
+  assert.equal(convertedLog.status, 200); assert.equal(convertedLog.upstream_model, 'gemini-4-hydrogen');
+  assert.equal(convertedLog.input_tokens, 20); assert.equal(convertedLog.output_tokens, 8); assert.equal(convertedLog.finish_reason, 'STOP');
   for (const check of routerChecks) {
     const record = logs.find(record => record.request_id === check.requestId);
     assert.equal(record.model, check.pattern, 'Activity retains the public router alias');
@@ -274,7 +351,7 @@ try {
   catalogMode = 'empty';
   await admin('/admin/providers/google/models/refresh', 'POST');
   assert.deepEqual((await admin('/admin/providers')).find(provider => provider.id === 'google').discovered_models, [], 'empty protobuf repeated field may be absent');
-  console.log('Gemini native HTTP checks passed: byte transparency, signatures/tools/media, SSE, discovery pagination, authentication, routing, errors and usage.');
+  console.log('Gemini native HTTP checks passed: byte transparency, signatures/tools/media, SSE, discovery pagination, authentication, routing, conversion, errors and usage.');
 } finally {
   if (importChild?.pid && importChild.exitCode === null) {
     const exited = once(importChild, 'exit'); importChild.kill('SIGTERM'); const deadline = setTimeout(() => importChild.kill('SIGKILL'), 5000);

@@ -1087,3 +1087,142 @@ fn sse_mixed_line_endings_are_independent_of_network_splits() {
         assert_eq!(output, baseline);
     }
 }
+
+fn gemini_stream(final_usage: bool) -> String {
+    let mut input = frame(json!({
+        "responseId": "r1", "modelVersion": "gemini-x",
+        "candidates": [{"content": {"role": "model", "parts": [{"text": "thinking", "thought": true}, {"text": "Hel"}]}}]
+    }));
+    input += &frame(
+        json!({"candidates": [{"content": {"role": "model", "parts": [
+        {"text": "lo"},
+        {"functionCall": {"id": "c1", "name": "lookup", "args": {"n": 12345678901234567890u64}}, "thoughtSignature": "sig"},
+        {"functionCall": {"id": "c2", "name": "other", "args": {}}}
+    ]}, "finishReason": "STOP"}],
+        "usageMetadata": {"promptTokenCount": 9}}),
+    );
+    if final_usage {
+        input += &frame(json!({"usageMetadata": {
+            "promptTokenCount": 20, "cachedContentTokenCount": 4, "candidatesTokenCount": 3, "thoughtsTokenCount": 5
+        }}));
+    }
+    input
+}
+
+/// GEMINI-08/09: Gemini SSE has no terminal marker, so the caller's terminal
+/// event follows EOF and includes usage from a trailing usage-only frame.
+#[test]
+fn gemini_stream_reaches_each_caller_protocol_after_eof() {
+    let tagged = crate::protocol::gemini_adapter_signature("c1", "sig");
+    let (events, aggregate) = convert_stream(
+        &gemini_stream(true),
+        Protocol::Gemini,
+        Protocol::OpenAiResponses,
+    );
+    let added: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "response.output_item.added")
+        .map(|event| event["item"]["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        added,
+        ["message", "reasoning", "function_call", "function_call"]
+    );
+    let completed = events.last().unwrap();
+    assert_eq!(completed["type"], "response.completed");
+    assert_eq!(&completed["response"], &aggregate);
+    assert_eq!(aggregate["output"][0]["content"][0]["text"], "Hello");
+    assert_eq!(aggregate["output"][1]["encrypted_content"], tagged);
+    assert_eq!(
+        aggregate["output"][2]["arguments"],
+        "{\"n\":12345678901234567890}"
+    );
+    assert_eq!(aggregate["usage"]["input_tokens"], 20);
+    assert_eq!(aggregate["usage"]["output_tokens"], 8);
+    assert_eq!(
+        aggregate["usage"]["output_tokens_details"]["reasoning_tokens"],
+        5
+    );
+    assert!(!serde_json::to_string(&events).unwrap().contains("thinking"));
+
+    let (events, aggregate) = convert_stream(
+        &gemini_stream(true),
+        Protocol::Gemini,
+        Protocol::AnthropicMessages,
+    );
+    let starts: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "content_block_start")
+        .map(|event| {
+            (
+                event["index"].as_u64().unwrap(),
+                event["content_block"]["type"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            (0, "text"),
+            (1, "redacted_thinking"),
+            (2, "tool_use"),
+            (3, "tool_use")
+        ]
+    );
+    assert_eq!(
+        aggregate["content"][1],
+        json!({"type": "redacted_thinking", "data": tagged})
+    );
+    assert_eq!(aggregate["stop_reason"], "tool_use");
+    assert_eq!(
+        aggregate["usage"],
+        json!({"input_tokens": 16, "output_tokens": 8, "cache_read_input_tokens": 4})
+    );
+
+    let (events, aggregate) = convert_stream(
+        &gemini_stream(false),
+        Protocol::Gemini,
+        Protocol::OpenAiChat,
+    );
+    assert_eq!(aggregate["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(aggregate["choices"][0]["message"]["content"], "Hello");
+    assert_eq!(aggregate["usage"]["prompt_tokens"], 9);
+    assert!(!serde_json::to_string(&events).unwrap().contains(&tagged));
+}
+
+#[test]
+fn gemini_stream_conversion_is_independent_of_network_chunks() {
+    let input = gemini_stream(true);
+    let mut converter = StreamConverter::new(Protocol::Gemini, Protocol::AnthropicMessages);
+    let mut baseline = converter.push(input.as_bytes()).unwrap();
+    baseline.extend(converter.finish().unwrap());
+    let mut converter = StreamConverter::new(Protocol::Gemini, Protocol::AnthropicMessages);
+    let mut output = Vec::new();
+    for byte in input.as_bytes() {
+        output.extend(converter.push(&[*byte]).unwrap());
+    }
+    output.extend(converter.finish().unwrap());
+    assert_eq!(output, baseline);
+}
+
+#[test]
+fn gemini_stream_failures_are_not_completed_answers() {
+    let unfinished = frame(json!({"candidates": [{"content": {"parts": [{"text": "partial"}]}}]}));
+    let failed = frame(json!({"error": {"code": 500, "message": "upstream broke"}}));
+    let unknown = frame(
+        json!({"candidates": [{"content": {"parts": [{"text": "x"}]}, "finishReason": "MALFORMED_FUNCTION_CALL"}]}),
+    );
+    for input in [unfinished, failed, unknown] {
+        for target in [
+            Protocol::OpenAiChat,
+            Protocol::OpenAiResponses,
+            Protocol::AnthropicMessages,
+        ] {
+            let mut converter = StreamConverter::new_aggregating(Protocol::Gemini, target);
+            converter.push(input.as_bytes()).unwrap();
+            converter.finish().unwrap();
+            assert!(converter.has_failed(), "{input}");
+            assert!(converter.non_stream_response().is_err());
+        }
+    }
+}

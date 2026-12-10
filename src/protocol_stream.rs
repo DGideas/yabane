@@ -43,7 +43,11 @@ struct StreamState {
     input_tokens: u64,
     output_tokens: u64,
     cached_tokens: u64,
+    /// The reasoning subset of output tokens, when the source reports it.
+    reasoning_tokens: Option<u64>,
     tools: HashMap<usize, ToolState>,
+    /// Gemini function calls carry no stream index; each call is a new tool.
+    gemini_calls: usize,
     /// Bytes of text, tool names, and tool arguments retained for an aggregated
     /// response. Streaming conversion keeps only the running state it needs.
     collected: usize,
@@ -88,6 +92,8 @@ enum ResponseItem {
     Text,
     Refusal,
     Tool(usize),
+    /// A tagged Gemini thought signature in the caller's opaque reasoning field.
+    Reasoning(String),
 }
 
 /// Only portable error fields reach the caller; arbitrary Provider metadata is not copied.
@@ -174,6 +180,8 @@ enum Event {
     },
     Finish(ResponseTermination),
     Failure(StreamFailure),
+    /// Opaque Provider reasoning state for callers that can replay it.
+    Reasoning(String),
     Done,
 }
 
@@ -216,6 +224,11 @@ impl StreamConverter {
         if !self.buffer.is_empty() {
             let frame = std::mem::take(&mut self.buffer);
             self.convert_frame(&frame, &mut output)?;
+        }
+        // Gemini has no terminal marker: a clean EOF after a generation finish
+        // completes the response, because usage may follow the finish frame.
+        if self.source == Protocol::Gemini && !self.state.done && self.state.generation_finished {
+            self.render(Event::Done, &mut output)?;
         }
         if !self.state.done {
             self.render_truncation(&mut output)?;
@@ -276,9 +289,16 @@ impl StreamConverter {
             Protocol::AnthropicMessages => {
                 let mut content = Vec::new();
                 for item in &self.state.response_items {
-                    let ResponseItem::Tool(index) = item else {
-                        content.push(json!({"type": "text", "text": self.state.text}));
-                        continue;
+                    let index = match item {
+                        ResponseItem::Tool(index) => index,
+                        ResponseItem::Reasoning(data) => {
+                            content.push(json!({"type": "redacted_thinking", "data": data}));
+                            continue;
+                        }
+                        ResponseItem::Text | ResponseItem::Refusal => {
+                            content.push(json!({"type": "text", "text": self.state.text}));
+                            continue;
+                        }
                     };
                     let tool = &self.state.tools[index];
                     let arguments = &tool.arguments;
@@ -324,7 +344,7 @@ impl StreamConverter {
             "Provider SSE data must be valid JSON for protocol conversion".to_owned()
         })?;
         let events = match self.source {
-            Protocol::Gemini => return Err("Gemini stream conversion is not supported".to_owned()),
+            Protocol::Gemini => self.parse_gemini(&value),
             Protocol::OpenAiChat => self.parse_chat(&value),
             Protocol::OpenAiResponses => self.parse_responses(&value)?,
             Protocol::AnthropicMessages => self.parse_anthropic(&value),
@@ -335,7 +355,7 @@ impl StreamConverter {
         if self.collect_output {
             for event in &events {
                 let size = match event {
-                    Event::Text(text) | Event::Refusal(text) => text.len(),
+                    Event::Text(text) | Event::Refusal(text) | Event::Reasoning(text) => text.len(),
                     Event::ToolStart { id, name, .. } => id.len() + name.len(),
                     Event::ToolArguments { delta, .. } => delta.len(),
                     _ => 0,
@@ -405,6 +425,67 @@ impl StreamConverter {
         {
             events.push(Event::Finish(ResponseTermination::from_reason(Some(
                 reason.to_owned(),
+            ))));
+        }
+        events
+    }
+
+    fn parse_gemini(&mut self, value: &Value) -> Vec<Event> {
+        if value.get("error").is_some() {
+            return vec![Event::Failure(StreamFailure::from_value(
+                value,
+                "Provider stream failed",
+            ))];
+        }
+        if self.state.id.is_empty() {
+            self.state.id = field(value, "responseId");
+        }
+        if self.state.model.is_empty() {
+            self.state.model = field(value, "modelVersion");
+        }
+        // Gemini usage is cumulative: the latest frame replaces earlier counts.
+        if let Some((input, cached, output, reasoning)) =
+            crate::protocol::gemini_usage(value.get("usageMetadata"))
+        {
+            self.state.input_tokens = input;
+            self.state.cached_tokens = cached;
+            self.state.output_tokens = output;
+            self.state.reasoning_tokens = reasoning.or(self.state.reasoning_tokens);
+        }
+        let mut events = vec![Event::Start];
+        let candidate = value.pointer("/candidates/0");
+        for part in candidate
+            .and_then(|candidate| candidate.pointer("/content/parts"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some((id, name, arguments, signature)) =
+                crate::protocol::gemini_function_call(part)
+            {
+                let index = self.state.gemini_calls;
+                self.state.gemini_calls += 1;
+                events.extend(signature.map(Event::Reasoning));
+                events.push(Event::ToolStart { index, id, name });
+                events.push(Event::ToolArguments {
+                    index,
+                    delta: arguments.to_string(),
+                });
+            } else if let Some(text) = crate::protocol::gemini_visible_text(part) {
+                events.push(Event::Text(text.to_owned()));
+            }
+        }
+        let reason = candidate
+            .and_then(|candidate| candidate.get("finishReason"))
+            .and_then(Value::as_str);
+        if let Some(reason) = reason {
+            events.push(match crate::protocol::gemini_termination(reason) {
+                Ok(termination) => Event::Finish(termination),
+                Err(message) => Event::Failure(StreamFailure::new(&message)),
+            });
+        } else if candidate.is_none() && value.pointer("/promptFeedback/blockReason").is_some() {
+            events.push(Event::Finish(ResponseTermination::from_reason(Some(
+                "content_filter".to_owned(),
             ))));
         }
         events
@@ -959,6 +1040,7 @@ impl StreamConverter {
                 self.state.done = true;
             }
             Event::Done => {}
+            Event::Reasoning(_) => {}
             Event::Failure(_) => unreachable!("failure events are handled before target rendering"),
         }
         Ok(())
@@ -969,6 +1051,18 @@ impl StreamConverter {
             // Anthropic has no refusal content block; retain the visible reason.
             Event::Refusal(text) => self.render_anthropic(Event::Text(text), output)?,
             Event::Start => self.ensure_anthropic_started(output)?,
+            Event::Reasoning(data) => {
+                self.ensure_anthropic_started(output)?;
+                let index = self.state.response_items.len();
+                emit_event(
+                    output,
+                    "content_block_start",
+                    &json!({"type": "content_block_start", "index": index, "content_block": {"type": "redacted_thinking", "data": data}}),
+                )?;
+                self.state
+                    .response_items
+                    .push(ResponseItem::Reasoning(data));
+            }
             Event::Text(text) => {
                 self.ensure_anthropic_started(output)?;
                 if !self.state.text_started {
@@ -1093,6 +1187,19 @@ impl StreamConverter {
                 self.emit_responses_event(output, "response.refusal.delta", json!({"type":"response.refusal.delta", "output_index":index, "item_id":item_id, "content_index":0, "delta":text}))?;
             }
             Event::Start => self.ensure_responses_started(output)?,
+            Event::Reasoning(data) => {
+                self.ensure_responses_started(output)?;
+                let index = self.state.response_items.len();
+                let item = reasoning_item(&self.state.id, index, &data);
+                self.emit_responses_event(
+                    output,
+                    "response.output_item.added",
+                    json!({"type": "response.output_item.added", "output_index": index, "item": item}),
+                )?;
+                self.state
+                    .response_items
+                    .push(ResponseItem::Reasoning(data));
+            }
             Event::Text(text) => {
                 self.ensure_responses_started(output)?;
                 let item_id = format!("msg_{}", self.state.id);
@@ -1185,7 +1292,7 @@ impl StreamConverter {
                             "type": "response.content_part.done", "item_id": item["id"],
                             "output_index": index, "content_index": 0, "part": item["content"][0]
                         }))?;
-                    } else {
+                    } else if item["type"] == "function_call" {
                         self.emit_responses_event(output, "response.function_call_arguments.done", json!({
                             "type": "response.function_call_arguments.done", "item_id": item["id"],
                             "output_index": index, "name": item["name"], "arguments": item["arguments"]
@@ -1280,9 +1387,13 @@ fn emit_event(output: &mut Vec<u8>, event: &str, value: &Value) -> Result<(), St
 }
 
 fn openai_usage(state: &StreamState) -> Value {
-    json!({"prompt_tokens": state.input_tokens, "completion_tokens": state.output_tokens,
+    let mut usage = json!({"prompt_tokens": state.input_tokens, "completion_tokens": state.output_tokens,
         "total_tokens": state.input_tokens + state.output_tokens,
-        "prompt_tokens_details": {"cached_tokens": state.cached_tokens}})
+        "prompt_tokens_details": {"cached_tokens": state.cached_tokens}});
+    if let Some(reasoning) = state.reasoning_tokens {
+        usage["completion_tokens_details"] = json!({"reasoning_tokens": reasoning});
+    }
+    usage
 }
 
 fn response_shell(state: &StreamState, status: &str) -> Value {
@@ -1290,9 +1401,14 @@ fn response_shell(state: &StreamState, status: &str) -> Value {
         "model": state.model, "output": [], "error": null, "incomplete_details": null})
 }
 
+fn reasoning_item(response_id: &str, index: usize, data: &str) -> Value {
+    json!({"id": format!("rs_{response_id}_{index}"), "type": "reasoning", "summary": [], "encrypted_content": data})
+}
+
 fn terminal_response(state: &StreamState) -> Value {
     let status = state.termination.responses_status();
-    let output = state.response_items.iter().map(|item| match item {
+    let output = state.response_items.iter().enumerate().map(|(output_index, item)| match item {
+        ResponseItem::Reasoning(data) => reasoning_item(&state.id, output_index, data),
         ResponseItem::Text => json!({
             "id": format!("msg_{}", state.id), "type": "message", "status": status, "role": "assistant",
             "content": [{"type": "output_text", "text": state.text, "annotations": []}]
@@ -1309,7 +1425,7 @@ fn terminal_response(state: &StreamState) -> Value {
     response["incomplete_details"] = state.termination.incomplete_details.clone();
     response["output"] = Value::Array(output);
     response["usage"] = json!({"input_tokens": state.input_tokens, "input_tokens_details": {"cached_tokens": state.cached_tokens},
-        "output_tokens": state.output_tokens, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": state.input_tokens + state.output_tokens});
+        "output_tokens": state.output_tokens, "output_tokens_details": {"reasoning_tokens": state.reasoning_tokens.unwrap_or(0)}, "total_tokens": state.input_tokens + state.output_tokens});
     response
 }
 
@@ -1370,6 +1486,10 @@ fn read_chat_usage(usage: Option<&Value>, state: &mut StreamState) {
         .and_then(|v| v.pointer("/prompt_tokens_details/cached_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(state.cached_tokens);
+    state.reasoning_tokens = usage
+        .and_then(|v| v.pointer("/completion_tokens_details/reasoning_tokens"))
+        .and_then(Value::as_u64)
+        .or(state.reasoning_tokens);
 }
 
 fn read_anthropic_usage(usage: Option<&Value>, state: &mut StreamState) {
@@ -1402,6 +1522,10 @@ fn read_responses_usage(usage: Option<&Value>, state: &mut StreamState) {
         .and_then(|v| v.pointer("/input_tokens_details/cached_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(state.cached_tokens);
+    state.reasoning_tokens = usage
+        .and_then(|v| v.pointer("/output_tokens_details/reasoning_tokens"))
+        .and_then(Value::as_u64)
+        .or(state.reasoning_tokens);
 }
 
 #[cfg(test)]

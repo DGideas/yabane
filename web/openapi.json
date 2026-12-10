@@ -3,7 +3,7 @@
   "info": {
     "title": "Yabane API",
     "version": "unversioned",
-    "description": "Yabane is a transparent LLM gateway. Inference endpoints proxy OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and native Gemini generation to configured Providers. Gemini is native-only with no cross-protocol conversion. OpenAI Responses can explicitly target a ChatGPT Plus/Pro OAuth subscription Endpoint. Control endpoints manage Providers, Endpoints, Provider credentials, model routes, gateway access, and activity. Every action available in the web console is available here."
+    "description": "Yabane is a transparent LLM gateway. Inference endpoints proxy OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and native Gemini generation to configured Providers. Chat Completions, Responses and Anthropic Messages callers can reach Gemini Endpoints through explicit conversion; native Gemini callers are never converted. OpenAI Responses can explicitly target a ChatGPT Plus/Pro OAuth subscription Endpoint. Control endpoints manage Providers, Endpoints, Provider credentials, model routes, gateway access, and activity. Every action available in the web console is available here."
   },
   "servers": [
     {
@@ -58,6 +58,12 @@
   ],
   "components": {
     "securitySchemes": {
+      "anthropicGatewayKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-api-key",
+        "description": "Gateway key for Anthropic Messages (/v1/messages) only; never the Provider key. Authorization: Bearer is also accepted and takes precedence."
+      },
       "geminiGatewayKey": {
         "type": "apiKey",
         "in": "header",
@@ -1675,7 +1681,7 @@
       "post": {
         "tags": ["Inference"],
         "summary": "Proxy native Gemini generation",
-        "description": "model_action is provider/model:generateContent or provider/model:streamGenerateContent (public route aliases also work). Only the routed URL model changes; JSON body and Provider response bytes, including tools and thought signatures, pass through unchanged unless an explicit Request Defaults Hook modifies the body. Requires a Gemini Endpoint; there is no cross-protocol fallback. Streaming uses SSE and alt=sse is added if omitted. Only alt=sse on streaming requests is accepted as a query; URL API keys are rejected. Provider credentials replace caller authentication. Usage includes thoughtsTokenCount in output; raw Gemini captures do not support response assembly. Interactions, Live, uploads and countTokens are not served.",
+        "description": "model_action is provider/model:generateContent or provider/model:streamGenerateContent (public route aliases also work). Only the routed URL model changes; JSON body and Provider response bytes, including tools and thought signatures, pass through unchanged unless an explicit Request Defaults Hook modifies the body. Requires a Gemini Endpoint; native Gemini callers are never converted to another protocol. Streaming uses SSE and alt=sse is added if omitted. Only alt=sse on streaming requests is accepted as a query; URL API keys are rejected. Provider credentials replace caller authentication. Usage includes thoughtsTokenCount in output; raw Gemini captures do not support response assembly. Interactions, Live, uploads and countTokens are not served.",
         "security": [{"geminiGatewayKey": []}, {"gatewayKey": []}],
         "parameters": [
           {"name": "model_action", "in": "path", "required": true, "schema": {"type": "string"}, "example": "google/gemini-4-hydrogen:generateContent"},
@@ -1952,6 +1958,9 @@
         "security": [
           {
             "gatewayKey": []
+          },
+          {
+            "anthropicGatewayKey": []
           }
         ],
         "responses": {
@@ -1974,6 +1983,9 @@
         "security": [
           {
             "gatewayKey": []
+          },
+          {
+            "anthropicGatewayKey": []
           }
         ],
         "requestBody": {
@@ -2042,6 +2054,9 @@
         "security": [
           {
             "gatewayKey": []
+          },
+          {
+            "anthropicGatewayKey": []
           }
         ],
         "requestBody": {
@@ -2109,6 +2124,9 @@
         "security": [
           {
             "gatewayKey": []
+          },
+          {
+            "anthropicGatewayKey": []
           }
         ],
         "requestBody": {

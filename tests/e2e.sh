@@ -371,10 +371,13 @@ admin -f "$base/admin/auth" | grep -Fq "$secret"
 grep -Fq "$secret" data/auth.json
 [[ $(status "$base/v1/models" -H 'Authorization: Basic nope') == 401 ]]
 [[ $(status "$base/v1/models" -H 'Authorization: Bearer sk-invalid') == 401 ]]
-# A Gateway key is read from `Authorization: Bearer` only. An Anthropic-style
-# `x-api-key` header carries a Provider credential upstream and never
-# authenticates a caller, which the Claude Code entry of the console guide says.
-[[ $(status -X POST "$base/v1/messages" -H "x-api-key: $secret" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' -d '{"model":"x","max_tokens":1,"messages":[]}') == 401 ]]
+# Gateway keys are read from `Authorization: Bearer` on all surfaces, and
+# `x-api-key` is accepted only on `POST /v1/messages` when `Authorization` is
+# absent (never falling back when an explicit `Authorization` fails).
+[[ $(status "$base/v1/models" -H "x-api-key: $secret") == 401 ]]
+[[ $(status -X POST "$base/v1/chat/completions" -H "x-api-key: $secret" -H 'content-type: application/json' -d '{"model":"x","messages":[]}') == 401 ]]
+[[ $(status -X POST "$base/v1/messages" -H "Authorization: Bearer invalid" -H "x-api-key: $secret" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' -d '{"model":"x","max_tokens":1,"messages":[]}') == 401 ]]
+[[ $(status -X POST "$base/v1/messages" -H "x-api-key: $secret" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' -d '{"model":"x","max_tokens":1,"messages":[]}') == 400 ]]
 [[ $(status "$base/v1/models" -H "Authorization: Bearer $secret") == 200 ]]
 future_expiry=$(($(date +%s) + 3600))
 admin -f -X PATCH "$base/admin/auth/keys/$id" -H 'content-type: application/json' -d "{\"note\":\"Edited note\",\"expires_at\":$future_expiry,\"provider_ids\":[]}" >/dev/null
@@ -710,6 +713,8 @@ responses_converted=$(curl -sf -X POST "$base/v1/responses" -H "Authorization: B
 [[ $(printf '%s' "$responses_converted" | jq -r '.output[0].content[0].text') == from-anthropic ]]
 messages_converted=$(curl -sf -X POST "$base/v1/messages" -H "Authorization: Bearer $unrestricted_secret" -H 'anthropic-version: 2099-01-01' -H 'anthropic-beta: caller-secret-beta' -H 'content-type: application/json' -d '{"model":"openai-chat-only/gpt","messages":[{"role":"user","content":"hello"}],"max_tokens":64}')
 [[ $(printf '%s' "$messages_converted" | jq -r '.content[0].text') == from-openai ]]
+messages_via_x_api_key=$(curl -sf -X POST "$base/v1/messages" -H "x-api-key: $unrestricted_secret" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' -d '{"model":"openai-chat-only/gpt","messages":[{"role":"user","content":"hello"}],"max_tokens":64}')
+[[ $(printf '%s' "$messages_via_x_api_key" | jq -r '.content[0].text') == from-openai ]]
 responses_via_chat=$(curl -sf -X POST "$base/v1/responses" -H "Authorization: Bearer $unrestricted_secret" -H 'content-type: application/json' -d '{"model":"openai-chat-only/gpt","input":"hello","max_output_tokens":64,"max_tool_calls":3,"prompt_cache_key":"caller-cache","text":{"format":{"type":"json_schema","name":"answer","schema":{"type":"object"}}},"tools":[{"type":"web_search_preview"},{"type":"function","name":"lookup","parameters":{"type":"object"},"strict":true}],"tool_choice":{"type":"function","name":"lookup"}}')
 [[ $(printf '%s' "$responses_via_chat" | jq -r '.output[0].content[0].text') == from-openai ]]
 chat_via_streaming_responses=$(curl -sf -X POST "$base/v1/chat/completions" -H "Authorization: Bearer $unrestricted_secret" -H 'content-type: application/json' -d '{"model":"openai-responses-only/gpt","messages":[{"role":"user","content":"hello"}],"max_tokens":64,"frequency_penalty":1,"response_format":{"type":"json_schema","json_schema":{"name":"answer","schema":{"type":"object"}}},"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"},"strict":true}}],"tool_choice":{"type":"function","function":{"name":"lookup"}}}')

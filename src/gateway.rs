@@ -393,10 +393,11 @@ async fn resolve_provider(
                 })
             })
             .or_else(|| {
+                // A Gemini caller has no adapter to another protocol; every
+                // other caller may reach any Endpoint, including Gemini.
                 provider.endpoints.iter().find(|endpoint| {
                     endpoint_available(endpoint)
                         && surface.protocol() != Protocol::Gemini
-                        && endpoint.api_type != ApiType::Gemini
                         && discovered.is_none_or(|endpoint_ids| endpoint_ids.contains(&endpoint.id))
                 })
             });
@@ -418,10 +419,10 @@ async fn resolve_provider(
         status: StatusCode::BAD_REQUEST,
         message: format!("Provider '{provider_id}' has no endpoint for model '{upstream_model}'"),
     })?;
-    if (surface.protocol() == Protocol::Gemini || endpoint.api_type == ApiType::Gemini)
+    if surface.protocol() == Protocol::Gemini
         && !surface.supports(endpoint.api_type, &state.extensions)
     {
-        return Err(RoutingError { status: StatusCode::BAD_REQUEST, message: "Gemini requires a native Gemini Endpoint and caller; cross-protocol conversion is not supported".to_owned() });
+        return Err(RoutingError { status: StatusCode::BAD_REQUEST, message: "Gemini callers require a native Gemini Endpoint; conversion from Gemini requests is not supported".to_owned() });
     }
     let (credential, credential_cooling) = if !endpoint.requires_credential {
         (None, false)
@@ -469,6 +470,13 @@ async fn resolve_provider(
         })?;
         body.to_vec()
     } else {
+        // A converted Gemini request carries its model in the Provider URL.
+        if endpoint.api_type == ApiType::Gemini {
+            crate::gemini::validate_model(&upstream_model).map_err(|message| RoutingError {
+                status: StatusCode::BAD_REQUEST,
+                message,
+            })?;
+        }
         payload["model"] = serde_json::Value::String(upstream_model.clone());
         serde_json::to_vec(&payload).expect("serialize validated request body")
     };

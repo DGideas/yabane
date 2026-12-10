@@ -667,10 +667,9 @@ for (const project of projects) {
     const guideKey = await page.locator('#help-api-key').textContent();
     const consoleOrigin = new URL(page.url()).origin;
     if (claudeGuide[0] !== `export ANTHROPIC_BASE_URL='${consoleOrigin}'`) throw new Error(`${project.name}: Claude Code guide points Claude Code at a base URL that already carries the /v1 path Claude Code appends itself`);
-    if (claudeGuide[1] !== `export ANTHROPIC_AUTH_TOKEN='${guideKey}'`) throw new Error(`${project.name}: Claude Code guide does not put the Gateway key where Claude Code sends Authorization: Bearer`);
+    if (claudeGuide[1] !== `export ANTHROPIC_API_KEY='${guideKey}'`) throw new Error(`${project.name}: Claude Code guide does not put the Gateway key in ANTHROPIC_API_KEY`);
     if (claudeGuide[2] !== `claude --model '${await page.locator('#help-model-id').textContent()}'`) throw new Error(`${project.name}: Claude Code guide does not start Claude Code on the selected Yabane model`);
-    if (claudeGuide.some(line => line.includes('ANTHROPIC_API_KEY'))) throw new Error(`${project.name}: Claude Code guide hands the Gateway key to the x-api-key header Yabane does not authenticate`);
-    if (!(await claudePanel.innerText()).includes('x-api-key')) throw new Error(`${project.name}: Claude Code panel does not name the key header Yabane reads instead`);
+    if (!(await claudePanel.innerText()).includes('x-api-key')) throw new Error(`${project.name}: Claude Code panel does not document x-api-key`);
     await page.locator('#help-dialog .close-help').first().click();
     await page.evaluate(() => document.querySelector('.open-about').click());
     await assertDialog(page, '#about-dialog', project.name);

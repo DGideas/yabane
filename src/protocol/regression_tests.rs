@@ -322,3 +322,71 @@ fn json_tool_arguments_keep_exact_bytes_between_openai_protocols() {
         }
     }
 }
+
+/// PROXY-10: a reported reasoning-token subset survives conversion instead of
+/// being replaced by a constant zero; an unreported one is not invented.
+#[test]
+fn reported_reasoning_tokens_reach_openai_targets() {
+    let chat = json!({"id": "c", "model": "m", "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 7, "completion_tokens_details": {"reasoning_tokens": 4}}});
+    let responses: Value = serde_json::from_slice(
+        &convert_response(
+            &serde_json::to_vec(&chat).unwrap(),
+            Protocol::OpenAiChat,
+            Protocol::OpenAiResponses,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        responses["usage"]["output_tokens_details"]["reasoning_tokens"],
+        4
+    );
+    let back: Value = serde_json::from_slice(
+        &convert_response(
+            &serde_json::to_vec(&responses).unwrap(),
+            Protocol::OpenAiResponses,
+            Protocol::OpenAiChat,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        back["usage"]["completion_tokens_details"]["reasoning_tokens"],
+        4
+    );
+    let anthropic = json!({"id": "a", "model": "m", "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+        "usage": {"input_tokens": 3, "output_tokens": 2}});
+    let unreported: Value = serde_json::from_slice(
+        &convert_response(
+            &serde_json::to_vec(&anthropic).unwrap(),
+            Protocol::AnthropicMessages,
+            Protocol::OpenAiChat,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        unreported["usage"]
+            .get("completion_tokens_details")
+            .is_none()
+    );
+
+    let stream = concat!(
+        "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":7,\"completion_tokens_details\":{\"reasoning_tokens\":4}}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let mut converter = crate::protocol_stream::StreamConverter::new_aggregating(
+        Protocol::OpenAiChat,
+        Protocol::OpenAiResponses,
+    );
+    converter.push(stream.as_bytes()).unwrap();
+    converter.finish().unwrap();
+    let aggregate: Value =
+        serde_json::from_slice(&converter.non_stream_response().unwrap()).unwrap();
+    assert_eq!(
+        aggregate["usage"]["output_tokens_details"]["reasoning_tokens"],
+        4
+    );
+}
