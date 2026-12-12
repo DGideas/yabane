@@ -310,16 +310,21 @@ fn generation_config(
     }
     let mut thinking = Map::new();
     if let Some(effort) = present(source, "reasoning_effort") {
-        // GEMINI-08: only levels with the same name in Gemini are forwarded;
-        // nothing is guessed from the model name.
-        let level = effort
-            .as_str()
-            .filter(|effort| THINKING_LEVELS.contains(effort))
-            .ok_or_else(|| {
-                "Reasoning effort must be minimal, low, medium, or high for a Gemini Endpoint"
-                    .to_owned()
-            })?;
-        thinking.insert("thinkingLevel".to_owned(), json!(level));
+        // GEMINI-08: only levels with the same name in Gemini are forwarded, and
+        // OpenAI's documented disabled value ("none") sends nothing, matching
+        // Anthropic `disabled`; nothing is guessed from the model name.
+        match effort.as_str() {
+            Some("none") => {}
+            Some(level) if THINKING_LEVELS.contains(&level) => {
+                thinking.insert("thinkingLevel".to_owned(), json!(level));
+            }
+            _ => {
+                return Err(
+                    "Reasoning effort must be none, minimal, low, medium, or high for a Gemini Endpoint"
+                        .to_owned(),
+                );
+            }
+        }
     }
     if let Some(budget) = thinking_budget {
         thinking.insert("thinkingBudget".to_owned(), budget);
@@ -743,9 +748,25 @@ mod tests {
     }
 
     #[test]
+    fn disabled_openai_reasoning_sends_no_thinking_config() {
+        let chat = to_gemini(
+            json!({"messages": [{"role": "user", "content": "Go"}], "reasoning_effort": "none"}),
+            Protocol::OpenAiChat,
+        );
+        assert!(chat.get("generationConfig").is_none());
+
+        let responses = to_gemini(
+            json!({"input": "Go", "reasoning": {"effort": "none"}}),
+            Protocol::OpenAiResponses,
+        );
+        assert!(responses.get("generationConfig").is_none());
+    }
+
+    #[test]
     fn unrepresentable_controls_fail_before_forwarding() {
         for body in [
             json!({"messages": [], "reasoning_effort": "xhigh"}),
+            json!({"messages": [], "reasoning_effort": "off"}),
             json!({"messages": [], "tool_choice": {"type": "allowed_tools"}}),
             json!({"messages": [{"role": "assistant", "tool_calls": [{"id": "c", "function": {"name": "a", "arguments": "[1]"}}]}]}),
             json!({"messages": [{"role": "user", "content": [{"type": "file", "file": {"file_data": "AAAA"}}]}]}),
