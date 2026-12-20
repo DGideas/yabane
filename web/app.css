@@ -393,6 +393,7 @@ dialog{width:min(560px,calc(100vw - 32px));max-width:calc(100vw - 32px);max-heig
 #route-dialog .provider-dialog-head{position:sticky;top:0;z-index:12;margin-bottom:0;background:linear-gradient(180deg,#f8fbff 0%,#f4f8fe 100%);border-bottom:1px solid #e4ecf7}
 #route-dialog .form-body{gap:18px;padding:18px 26px 16px}
 #route-dialog .form-body :where(button,a,input,select,textarea,summary,[tabindex]){scroll-margin-top:108px;scroll-margin-bottom:84px}
+#route-dialog .form-body .picker-popup :where(button,a,input,select,textarea,summary,[tabindex]){scroll-margin-top:0;scroll-margin-bottom:0}
 .route-mode-section[hidden]{display:none}
 .route-mode-section .route-mode{margin-top:0}
 @media(max-width:760px){

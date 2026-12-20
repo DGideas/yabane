@@ -2505,16 +2505,27 @@ function createPicker(host) {
     }));
     // Pointer feedback follows the same current-row idea as the keyboard, so a row
     // is never hovered and highlighted at the same time with two different states.
+    // Never scroll on hover, or moving across edge rows shifts the list under the cursor.
     popup.querySelectorAll('.picker-option').forEach(row => row.addEventListener('mouseenter', () => {
-      if (!row.disabled) highlight(selectable().indexOf(row));
+      if (!row.disabled) highlight(selectable().indexOf(row), false);
     }));
   };
-  const highlight = index => {
+  const ensureOptionVisible = row => {
+    const popupRect = popup.getBoundingClientRect();
+    if (!popup.clientHeight) return;
+    const rowRect = row.getBoundingClientRect();
+    const pad = 7;
+    const viewTop = popupRect.top + popup.clientTop + pad;
+    const viewBottom = popupRect.top + popup.clientTop + popup.clientHeight - pad;
+    if (rowRect.top < viewTop) popup.scrollTop -= viewTop - rowRect.top;
+    else if (rowRect.bottom > viewBottom) popup.scrollTop += rowRect.bottom - viewBottom;
+  };
+  const highlight = (index, scroll = true) => {
     const options = selectable();
     if (!options.length) return;
     api.highlighted = Math.max(0, Math.min(index, options.length - 1));
     options.forEach((row, position) => row.classList.toggle('is-highlighted', position === api.highlighted));
-    options[api.highlighted].scrollIntoView({block: 'nearest'});
+    if (scroll) ensureOptionVisible(options[api.highlighted]);
     if (host.dataset.open) options[api.highlighted].focus({preventScroll: true});
   };
   const open = () => {

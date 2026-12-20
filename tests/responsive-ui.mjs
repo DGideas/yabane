@@ -1632,6 +1632,50 @@ for (const project of projects) {
     await openPicker('provider');
     const providerNames = await picker('provider').locator('.picker-option-text strong').allTextContents();
     if (!providerNames.includes('UI keyless fixture') || !providerNames.includes('UI subscription fixture')) throw new Error(`${project.name}: the Provider list omits a configured Provider (${providerNames.join(', ')})`);
+    // Hovering a visible lower option must not scroll the popup under the cursor
+    // (dialog sticky-bar scroll margins must stay off picker options), while arrow
+    // navigation still scrolls the popup itself to reveal off-screen options.
+    const pickerScrollCheck = await picker('provider').evaluate(host => {
+      const api = host.pickerApi;
+      const savedGroups = api.groups;
+      const savedValue = api.value;
+      const dialog = document.querySelector('#route-dialog');
+      const items = Array.from({length: 14}, (_, index) => ({value: `scroll-${index}`, title: `Scroll fixture ${index}`, meta: `fixture-${index} · 1 Endpoint`}));
+      api.setOptions([{options: items}], 'scroll-0');
+      api.open();
+      const popup = host.querySelector('.picker-popup');
+      const options = [...popup.querySelectorAll('.picker-option')];
+      const optionStyle = getComputedStyle(options[0]);
+      const scrollMarginTop = optionStyle.scrollMarginTop;
+      const scrollMarginBottom = optionStyle.scrollMarginBottom;
+      const popupRect = popup.getBoundingClientRect();
+      const lowerVisible = options.findLast(row => row.getBoundingClientRect().bottom <= popupRect.bottom - 7);
+      const startPopupScroll = popup.scrollTop;
+      const startDialogScroll = dialog.scrollTop;
+      lowerVisible?.dispatchEvent(new MouseEvent('mouseenter', {bubbles: false}));
+      const afterHoverPopupScroll = popup.scrollTop;
+      const afterHoverDialogScroll = dialog.scrollTop;
+      popup.dispatchEvent(new KeyboardEvent('keydown', {key: 'End', bubbles: true}));
+      const afterEndPopupScroll = popup.scrollTop;
+      const afterEndDialogScroll = dialog.scrollTop;
+      const lastVisible = options.at(-1).getBoundingClientRect().bottom <= popupRect.bottom;
+      api.close();
+      api.setOptions(savedGroups, savedValue);
+      return {
+        overflows: popup.scrollHeight > popup.clientHeight,
+        scrollMarginTop,
+        scrollMarginBottom,
+        hoverMovedPopup: afterHoverPopupScroll !== startPopupScroll,
+        hoverMovedDialog: afterHoverDialogScroll !== startDialogScroll,
+        endScrolledPopup: afterEndPopupScroll > startPopupScroll,
+        endMovedDialog: afterEndDialogScroll !== startDialogScroll,
+        lastVisible,
+      };
+    });
+    if (!pickerScrollCheck.overflows) throw new Error(`${project.name}: picker scroll regression fixture did not overflow`);
+    if (pickerScrollCheck.scrollMarginTop !== '0px' || pickerScrollCheck.scrollMarginBottom !== '0px') throw new Error(`${project.name}: picker options inherited dialog scroll margins (${pickerScrollCheck.scrollMarginTop}/${pickerScrollCheck.scrollMarginBottom})`);
+    if (pickerScrollCheck.hoverMovedPopup || pickerScrollCheck.hoverMovedDialog) throw new Error(`${project.name}: hovering a visible picker option scrolled the list (${JSON.stringify(pickerScrollCheck)})`);
+    if (!pickerScrollCheck.endScrolledPopup || !pickerScrollCheck.lastVisible || pickerScrollCheck.endMovedDialog) throw new Error(`${project.name}: keyboard End navigation did not scroll only the picker popup (${JSON.stringify(pickerScrollCheck)})`);
     await page.locator('#route-dialog .dialog-head h2').click();
     await picker('provider').locator('.picker-trigger').click();
     await picker('provider').locator('.picker-option', {hasText: 'UI keyless fixture'}).click();
