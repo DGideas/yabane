@@ -874,12 +874,26 @@ for (const project of projects) {
         {id: 'wrong-provider', note: 'Wrong Provider', prefix: 'sk-wrong', secret: 'sk-wrong-provider', expires_at: null, provider_ids: ['ui-keyless']},
         {id: 'expired-provider', note: 'Expired Provider key', prefix: 'sk-expired', secret: 'sk-expired-provider', expires_at: 1, provider_ids: ['ui-subscription']},
         {id: 'matching-provider', note: 'Matching Provider', prefix: 'sk-matching', secret: 'sk-matching-provider', expires_at: null, provider_ids: ['ui-subscription']},
+        {id: 'other-unrestricted', note: 'Other unrestricted', prefix: 'sk-other', secret: 'sk-other-unrestricted', expires_at: null, provider_ids: []},
       ];
     });
     await page.locator('.contextual-help[data-help-context="provider"]').click();
     await page.locator('#help-dialog').waitFor({state: 'visible'});
+    const providerGuideTitle = await page.locator('#help-dialog h2').textContent();
     if (await page.locator('#help-model').inputValue() !== 'ui-subscription/gpt-fixture') throw new Error(`${project.name}: Provider guide does not default to a discovered model from that Provider`);
     if (await page.locator('#help-key').inputValue() !== 'sk-matching-provider') throw new Error(`${project.name}: Provider guide does not default to a non-expired Gateway key authorized for that Provider`);
+    await page.locator('#help-key').selectOption('sk-wrong-provider');
+    if (await page.locator('#help-key').inputValue() !== 'sk-wrong-provider') throw new Error(`${project.name}: selecting another API key in the setup guide snaps back instead of keeping the selection`);
+    if (await page.locator('#help-api-key').textContent() !== 'sk-wrong-provider') throw new Error(`${project.name}: selecting another API key in the setup guide does not update the generated API key value`);
+    if (!(await page.locator('#help-pi-env').textContent()).includes("export YABANE_API_KEY='sk-wrong-provider'")) throw new Error(`${project.name}: selecting another API key in the setup guide does not update the generated environment snippet`);
+    if (await page.locator('#help-dialog h2').textContent() !== providerGuideTitle) throw new Error(`${project.name}: selecting another API key in the setup guide loses the Provider guide title`);
+    const otherModel = await page.locator('#help-model option').evaluateAll(options => options.map(option => option.value).find(value => value && value !== 'ui-subscription/gpt-fixture'));
+    if (otherModel) {
+      await page.locator('#help-model').selectOption(otherModel);
+      if (await page.locator('#help-key').inputValue() !== 'sk-wrong-provider') throw new Error(`${project.name}: changing the model in the setup guide resets the chosen API key`);
+      if (await page.locator('#help-model-id').textContent() !== otherModel) throw new Error(`${project.name}: changing the model in the setup guide does not update the generated model value`);
+      if (await page.locator('#help-dialog h2').textContent() !== providerGuideTitle) throw new Error(`${project.name}: changing the model in the setup guide loses the Provider guide title`);
+    }
     await page.locator('#help-dialog .close-help').first().click();
     await page.evaluate(() => { authSettings.api_keys = window.__helpTestKeys; delete window.__helpTestKeys; });
     if (await credential.getByText('Automatic renewal enabled', {exact: true}).count() !== 1) throw new Error(`${project.name}: a connected account does not present automatic renewal as its primary state`);

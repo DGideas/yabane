@@ -49,10 +49,9 @@ const DEFAULT_BASE_URL_HINT: &str = "https://copilot.tencent.com/v2";
 /// This catalog is maintained explicitly rather than discovered over the wire
 /// or read from the bundled product configuration, which can go stale.
 ///
-/// Snapshot fetched from the live CN `/v3/config` on 2026-12-04 using the CLI
-/// 2.188.1 identity and a non-secret placeholder API key (config advertisement
-/// requires no working credential): only the IDs advertised by the `cli` agent,
-/// plus the previously verified `auto` selector. The config's full `models` array also
+/// Snapshot fetched from the live CN `/v3/config` on 2026-12-23 using the CLI
+/// 2.191.5 identity: only the IDs advertised by the `cli` agent, plus the
+/// previously verified `auto` selector. The config's full `models` array also
 /// includes legacy and image entries not advertised to this client; those are
 /// deliberately absent. Catalog membership is not a per-model invocation test.
 const MODELS: &[&str] = &[
@@ -62,29 +61,38 @@ const MODELS: &[&str] = &[
     "glm-5.2",
     "glm-5.3",
     "glm-5.3-flash",
+    "glm-5.3-flashx",
     "glm-5.4",
     "hy4flash",
     "hy4flash-free",
     "hy4std",
     "kimi-k2.8-preview",
-    "kimi-k3-1",
+    "kimi-k3-2",
     "kimi-k3.1-pro",
+    "kimi-k3.1-pro-highspeed",
+    "kimi-k3.2-flash",
     "mimo-v2.6-pro",
-    "minimax-m2.7",
+    "minimax-m3-pay",
     "minimax-m3.1-flash",
     "minimax-m4",
+    "minimax-m4-highspeed",
+    "qwen4-max",
     "space-bunny",
     "step-5",
 ];
 
-/// Client identity aligned with CodeBuddy CLI 2.188.1. The CLI's
+/// Client identity aligned with CodeBuddy CLI 2.191.5. The CLI's
 /// UserAgentHttpInterceptor sends both platform and product segments; IDE
 /// headers alone no longer suffice for CN channel verification. Keep their
 /// versions together, and do not claim a Node/Python SDK runtime.
 const IDE_TYPE: &str = "CLI";
-const IDE_VERSION: &str = "2.188.1";
+const IDE_VERSION: &str = "2.191.5";
 const AGENT_INTENT: &str = "craft";
 const AGENT_TYPE: &str = "main";
+const AGENT_CORE: &str = "agent-cli";
+const FEATURE_MODULE: &str = "cli_local";
+const CLIENT_PRODUCT: &str = "CodeBuddy";
+const PRODUCT_DEPLOYMENT: &str = "SaaS";
 /// The runtime this Endpoint claims: the CLI's local-conversation form. The
 /// caller's agent loop and tool execution happen on its own machine, not in a
 /// CodeBuddy cloud sandbox or between agents, so the request presents the
@@ -101,6 +109,12 @@ const HEADER_IDE_VERSION: &str = "x-ide-version";
 const HEADER_AGENT_INTENT: &str = "x-agent-intent";
 const HEADER_AGENT_TYPE: &str = "x-agent-type";
 const HEADER_AGENT_RUNTIME: &str = "x-agent-runtime";
+const HEADER_AGENT_CORE: &str = "x-agent-core";
+const HEADER_FEATURE_MODULE: &str = "x-feature-module";
+const HEADER_CLIENT_VERSION: &str = "x-client-version";
+const HEADER_CLIENT_PLATFORM: &str = "x-client-platform";
+const HEADER_CLIENT_PRODUCT: &str = "x-client-product";
+const HEADER_PRODUCT: &str = "x-product";
 const HEADER_CONVERSATION_ID: &str = "x-conversation-id";
 const HEADER_CONVERSATION_REQUEST_ID: &str = "x-conversation-request-id";
 const HEADER_CONVERSATION_MESSAGE_ID: &str = "x-conversation-message-id";
@@ -118,6 +132,12 @@ const ENDPOINT_OWNED_HEADERS: &[&str] = &[
     "x-agent-intent",
     "x-agent-type",
     "x-agent-runtime",
+    "x-agent-core",
+    "x-feature-module",
+    "x-client-version",
+    "x-client-platform",
+    "x-client-product",
+    "x-product",
     "x-conversation-id",
     "x-conversation-request-id",
     "x-conversation-message-id",
@@ -284,6 +304,15 @@ impl CallerIdentifiers {
 /// caller keeps the conversation it declared, and an exchange with no declared
 /// conversation is its own. The message identifier is always fresh, because it
 /// names this exchange and nothing else.
+fn client_os_platform() -> Option<&'static str> {
+    match std::env::consts::OS {
+        "macos" => Some("macos"),
+        "windows" => Some("windows"),
+        "linux" => Some("linux"),
+        _ => None,
+    }
+}
+
 fn write_client_identity(headers: &mut HeaderMap, caller: CallerIdentifiers) {
     let message_id = generated_message_id();
     let conversation_id = caller.conversation_id.unwrap_or_else(|| message_id.clone());
@@ -309,8 +338,19 @@ fn write_client_identity(headers: &mut HeaderMap, caller: CallerIdentifiers) {
         header(HEADER_AGENT_INTENT, AGENT_INTENT),
         header(HEADER_AGENT_TYPE, AGENT_TYPE),
         header(HEADER_AGENT_RUNTIME, AGENT_RUNTIME),
+        header(HEADER_AGENT_CORE, AGENT_CORE),
+        header(HEADER_FEATURE_MODULE, FEATURE_MODULE),
+        header(HEADER_CLIENT_VERSION, IDE_VERSION),
+        header(HEADER_CLIENT_PRODUCT, CLIENT_PRODUCT),
+        header(HEADER_PRODUCT, PRODUCT_DEPLOYMENT),
     ] {
         headers.insert(name, value);
+    }
+    if let Some(platform) = client_os_platform() {
+        headers.insert(
+            HeaderName::from_static(HEADER_CLIENT_PLATFORM),
+            HeaderValue::from_static(platform),
+        );
     }
 }
 
@@ -363,8 +403,9 @@ mod tests {
     };
 
     use super::{
-        AGENT_INTENT, AGENT_RUNTIME, AGENT_TYPE, CodeBuddyEndpoint, ENDPOINT_TYPE, IDE_TYPE,
-        IDE_VERSION, anonymous_user_id,
+        AGENT_CORE, AGENT_INTENT, AGENT_RUNTIME, AGENT_TYPE, CLIENT_PRODUCT, CodeBuddyEndpoint,
+        ENDPOINT_TYPE, FEATURE_MODULE, IDE_TYPE, IDE_VERSION, PRODUCT_DEPLOYMENT,
+        anonymous_user_id, client_os_platform,
     };
 
     fn request<'a>(
@@ -442,22 +483,27 @@ mod tests {
                 "glm-5.2",
                 "glm-5.3",
                 "glm-5.3-flash",
+                "glm-5.3-flashx",
                 "glm-5.4",
                 "hy4flash",
                 "hy4flash-free",
                 "hy4std",
                 "kimi-k2.8-preview",
-                "kimi-k3-1",
+                "kimi-k3-2",
                 "kimi-k3.1-pro",
+                "kimi-k3.1-pro-highspeed",
+                "kimi-k3.2-flash",
                 "mimo-v2.6-pro",
-                "minimax-m2.7",
+                "minimax-m3-pay",
                 "minimax-m3.1-flash",
                 "minimax-m4",
+                "minimax-m4-highspeed",
+                "qwen4-max",
                 "space-bunny",
                 "step-5",
             ]
         );
-        assert_eq!(IDE_VERSION, "2.188.1");
+        assert_eq!(IDE_VERSION, "2.191.5");
     }
 
     /// PROXY-64: every request carries the configured key and the identity derived
@@ -480,6 +526,17 @@ mod tests {
         assert_eq!(headers["x-agent-intent"], AGENT_INTENT);
         assert_eq!(headers["x-agent-type"], AGENT_TYPE);
         assert_eq!(headers["x-agent-runtime"], AGENT_RUNTIME);
+        assert_eq!(headers["x-agent-core"], AGENT_CORE);
+        assert_eq!(headers["x-feature-module"], FEATURE_MODULE);
+        assert_eq!(headers["x-client-version"], IDE_VERSION);
+        assert_eq!(headers["x-client-product"], CLIENT_PRODUCT);
+        assert_eq!(headers["x-product"], PRODUCT_DEPLOYMENT);
+        assert_eq!(
+            headers
+                .get("x-client-platform")
+                .and_then(|v| v.to_str().ok()),
+            client_os_platform()
+        );
     }
 
     /// A key shorter than the suffix this Endpoint reports is used whole rather
@@ -525,6 +582,12 @@ mod tests {
         headers.insert("x-agent-type", HeaderValue::from_static("subagent"));
         headers.insert("x-agent-intent", HeaderValue::from_static("ask"));
         headers.insert("x-agent-runtime", HeaderValue::from_static("cloud-agent"));
+        headers.insert("x-agent-core", HeaderValue::from_static("other-core"));
+        headers.insert("x-feature-module", HeaderValue::from_static("other_module"));
+        headers.insert("x-client-version", HeaderValue::from_static("0.0.1"));
+        headers.insert("x-client-platform", HeaderValue::from_static("unknown"));
+        headers.insert("x-client-product", HeaderValue::from_static("Other"));
+        headers.insert("x-product", HeaderValue::from_static("Other"));
         headers.insert("User-Agent", HeaderValue::from_static("caller-agent"));
         headers.append(
             "user-agent",
@@ -552,6 +615,17 @@ mod tests {
         assert_eq!(headers["x-agent-type"], AGENT_TYPE);
         assert_eq!(headers["x-agent-intent"], AGENT_INTENT);
         assert_eq!(headers["x-agent-runtime"], AGENT_RUNTIME);
+        assert_eq!(headers["x-agent-core"], AGENT_CORE);
+        assert_eq!(headers["x-feature-module"], FEATURE_MODULE);
+        assert_eq!(headers["x-client-version"], IDE_VERSION);
+        assert_eq!(headers["x-client-product"], CLIENT_PRODUCT);
+        assert_eq!(headers["x-product"], PRODUCT_DEPLOYMENT);
+        assert_eq!(
+            headers
+                .get("x-client-platform")
+                .and_then(|v| v.to_str().ok()),
+            client_os_platform()
+        );
         assert_eq!(
             headers["user-agent"],
             format!("{IDE_TYPE}/{IDE_VERSION} CodeBuddy/{IDE_VERSION}")

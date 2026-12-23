@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "yabane-extension-codebuddy"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "http",
  "serde_json",

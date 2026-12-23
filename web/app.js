@@ -3614,7 +3614,8 @@ function updateHelpGuide(preferredProviderId = null) {
 }
 document.addEventListener('click', event => { const button = event.target.closest('.contextual-help'); if (button) openHelp(button.dataset.helpContext, button.dataset.provider); });
 $$('.close-help').forEach(button => button.addEventListener('click', () => helpDialog.close()));
-$('#help-model').addEventListener('change', updateHelpGuide); $('#help-key').addEventListener('change', updateHelpGuide);
+$('#help-model').addEventListener('change', () => updateHelpGuide());
+$('#help-key').addEventListener('change', () => updateHelpGuide());
 $$('#help-protocol-segmented .surface-option').forEach(button => button.addEventListener('click', () => {
   $('#help-protocol').value = button.dataset.helpProtocol;
   updateHelpGuide();

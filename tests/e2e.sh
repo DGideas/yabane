@@ -532,11 +532,11 @@ admin -f -X DELETE "$base/admin/providers/versioned-root" >/dev/null
 codebuddy_models=$(jq -r '[.[] | select(.id == "codebuddy") | .endpoint_types[].id] | join(",")' <<<"$extensions")
 [[ $codebuddy_models == codebuddy_cn ]]
 [[ $(admin_status -X POST "$base/admin/providers" -H 'content-type: application/json' -d "{\"id\":\"codebuddy\",\"name\":\"CodeBuddy\",\"endpoint\":{\"id\":\"cn\",\"api_type\":\"codebuddy_cn\",\"base_url\":\"http://127.0.0.1:$upstream_port/v2\",\"requires_credential\":true,\"credential_secret\":\"ck-e2e-12345678\"}}") == 204 ]]
-# The bundled 2.188.1 CLI snapshot is published without any network discovery;
-# removed Hunyuan IDs must not survive alongside the new Flash IDs.
-[[ $(admin -f -X POST "$base/admin/providers/codebuddy/models/refresh" | jq -r '.models | join(",")') == 'auto,deepseek-v4-pro,deepseek-v4.1-flash,glm-5.2,glm-5.3,glm-5.3-flash,glm-5.4,hy4flash,hy4flash-free,hy4std,kimi-k2.8-preview,kimi-k3-1,kimi-k3.1-pro,mimo-v2.6-pro,minimax-m2.7,minimax-m3.1-flash,minimax-m4,space-bunny,step-5' ]]
+# The bundled 2.191.5 CLI snapshot is published without any network discovery;
+# removed Hunyuan/Kimi/MiniMax IDs must not survive alongside the new IDs.
+[[ $(admin -f -X POST "$base/admin/providers/codebuddy/models/refresh" | jq -r '.models | join(",")') == 'auto,deepseek-v4-pro,deepseek-v4.1-flash,glm-5.2,glm-5.3,glm-5.3-flash,glm-5.3-flashx,glm-5.4,hy4flash,hy4flash-free,hy4std,kimi-k2.8-preview,kimi-k3-2,kimi-k3.1-pro,kimi-k3.1-pro-highspeed,kimi-k3.2-flash,mimo-v2.6-pro,minimax-m3-pay,minimax-m3.1-flash,minimax-m4,minimax-m4-highspeed,qwen4-max,space-bunny,step-5' ]]
 admin -f "$base/admin/providers" | jq -e '.[] | select(.id == "codebuddy") | .model_discovery_error == null' >/dev/null
-[[ $(curl -sf "$base/v1/models" -H "Authorization: Bearer $unrestricted_secret" | jq -r '[.data[].id | select(startswith("codebuddy/"))] | sort | join(",")') == 'codebuddy/auto,codebuddy/deepseek-v4-pro,codebuddy/deepseek-v4.1-flash,codebuddy/glm-5.2,codebuddy/glm-5.3,codebuddy/glm-5.3-flash,codebuddy/glm-5.4,codebuddy/hy4flash,codebuddy/hy4flash-free,codebuddy/hy4std,codebuddy/kimi-k2.8-preview,codebuddy/kimi-k3-1,codebuddy/kimi-k3.1-pro,codebuddy/mimo-v2.6-pro,codebuddy/minimax-m2.7,codebuddy/minimax-m3.1-flash,codebuddy/minimax-m4,codebuddy/space-bunny,codebuddy/step-5' ]]
+[[ $(curl -sf "$base/v1/models" -H "Authorization: Bearer $unrestricted_secret" | jq -r '[.data[].id | select(startswith("codebuddy/"))] | sort | join(",")') == 'codebuddy/auto,codebuddy/deepseek-v4-pro,codebuddy/deepseek-v4.1-flash,codebuddy/glm-5.2,codebuddy/glm-5.3,codebuddy/glm-5.3-flash,codebuddy/glm-5.3-flashx,codebuddy/glm-5.4,codebuddy/hy4flash,codebuddy/hy4flash-free,codebuddy/hy4std,codebuddy/kimi-k2.8-preview,codebuddy/kimi-k3-2,codebuddy/kimi-k3.1-pro,codebuddy/kimi-k3.1-pro-highspeed,codebuddy/kimi-k3.2-flash,codebuddy/mimo-v2.6-pro,codebuddy/minimax-m3-pay,codebuddy/minimax-m3.1-flash,codebuddy/minimax-m4,codebuddy/minimax-m4-highspeed,codebuddy/qwen4-max,codebuddy/space-bunny,codebuddy/step-5' ]]
 admin -f -X PATCH "$base/admin/providers/codebuddy" -H 'content-type: application/json' -d '{"extra_headers":{"x-yabane-from-defaults":"internal-marker"}}' >/dev/null
 : >codebuddy-requests.jsonl
 jq '.model = "codebuddy/glm-5.3"' instruction-role-request.json >codebuddy-request.json
@@ -551,8 +551,8 @@ codebuddy_request=$(jq -c 'select(.path != null)' <codebuddy-requests.jsonl | ta
 [[ $(printf '%s' "$codebuddy_request" | jq -r .path) == /v2/chat/completions ]]
 [[ $(printf '%s' "$codebuddy_request" | jq -r '.headers.authorization') == 'Bearer ck-e2e-12345678' ]]
 [[ $(printf '%s' "$codebuddy_request" | jq -r '.headers["x-user-id"]') == anonymous_12345678 ]]
-[[ $(printf '%s' "$codebuddy_request" | jq -r '.headers["x-ide-type"] + "|" + .headers["x-ide-version"] + "|" + .headers["x-agent-intent"] + "|" + .headers["x-agent-type"] + "|" + .headers["x-agent-runtime"]') == 'CLI|2.188.1|craft|main|local-agent' ]]
-[[ $(printf '%s' "$codebuddy_request" | jq -r '.headers["user-agent"]') == 'CLI/2.188.1 CodeBuddy/2.188.1' ]]
+[[ $(printf '%s' "$codebuddy_request" | jq -r '.headers["x-ide-type"] + "|" + .headers["x-ide-version"] + "|" + .headers["x-agent-intent"] + "|" + .headers["x-agent-type"] + "|" + .headers["x-agent-runtime"] + "|" + .headers["x-agent-core"] + "|" + .headers["x-feature-module"] + "|" + .headers["x-client-version"] + "|" + .headers["x-client-product"] + "|" + .headers["x-product"]') == 'CLI|2.191.5|craft|main|local-agent|agent-cli|cli_local|2.191.5|CodeBuddy|SaaS' ]]
+[[ $(printf '%s' "$codebuddy_request" | jq -r '.headers["user-agent"]') == 'CLI/2.191.5 CodeBuddy/2.191.5' ]]
 [[ $(printf '%s' "$codebuddy_request" | jq '[.headers | keys[] | ascii_downcase | select(startswith("x-yabane-"))] | length') == 0 ]]
 [[ $(printf '%s' "$codebuddy_request" | jq -r '.headers["x-caller-note"]') == kept ]]
 [[ $(tr -d '\r' <codebuddy-success-headers.txt | awk 'tolower($1) == "x-yabane-request-id:" { print $2 }') == req-* ]]
@@ -574,7 +574,7 @@ printf '%s' "$codebuddy_request" | jq -e --slurpfile original codebuddy-request.
   .body == ($original[0] | .model = "glm-5.3" | .stream = true |
     .messages |= map(if .role == "developer" then .role = "system" else . end))' >/dev/null
 # An exchange that declares no conversation is a conversation of its own.
-curl -sf -X POST "$base/v1/chat/completions" -H "Authorization: Bearer $unrestricted_secret" -H 'content-type: application/json' -d '{"model":"codebuddy/kimi-k3-1","messages":[]}' >/dev/null
+curl -sf -X POST "$base/v1/chat/completions" -H "Authorization: Bearer $unrestricted_secret" -H 'content-type: application/json' -d '{"model":"codebuddy/kimi-k3-2","messages":[]}' >/dev/null
 [[ $(jq -r 'select(.path != null) | .headers["x-conversation-id"]' <codebuddy-requests.jsonl | tail -1) == $(jq -r 'select(.path != null) | .headers["x-conversation-message-id"]' <codebuddy-requests.jsonl | tail -1) ]]
 # PROXY-23 / PROXY-43: channel verification can still fail upstream; preserve the
 # original JSON and status rather than retrying or treating it as malformed SSE.
